@@ -7,10 +7,11 @@ from datetime import datetime
 from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
-from sqlalchemy import Boolean, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from hub.database import Base
+from hub.models.associations import server_groups
 from hub.models.base import TimestampMixin
 
 _NAME_PATTERN = r"^[a-z0-9][a-z0-9_-]{1,62}[a-z0-9]$"
@@ -78,19 +79,18 @@ class McpServer(Base, TimestampMixin):
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
     last_error_at: Mapped[datetime | None] = mapped_column(nullable=True, default=None)
 
-    # Group membership (nullable = no group)
-    group_id: Mapped[int | None] = mapped_column(
-        Integer,
-        ForeignKey("groups.id", name="fk_mcp_servers_groups"),
-        nullable=True,
-        default=None,
-    )
-    group: Mapped[Group | None] = relationship(  # type: ignore[name-defined]  # noqa: F821
-        "Group", back_populates="servers"
+    # Group membership (many-to-many — a server can belong to multiple groups)
+    groups: Mapped[list[Group]] = relationship(  # type: ignore[name-defined]  # noqa: F821
+        "Group", secondary=server_groups, back_populates="servers", lazy="selectin"
     )
     api_keys: Mapped[list[ApiKey]] = relationship(  # type: ignore[name-defined]  # noqa: F821
         "ApiKey", back_populates="server", lazy="selectin"
     )
+
+    @property
+    def group_ids(self) -> list[int]:
+        """IDs of the groups this server belongs to (for serialization)."""
+        return [group.id for group in self.groups]
 
 
 # ------------------------------------------------------------------ #
@@ -114,7 +114,7 @@ class ServerCreate(BaseModel):
     install_on_start: bool = False
     auto_start: bool = True
     restart_on_error: bool = True
-    group_id: int | None = None
+    group_ids: list[int] = Field(default_factory=list)
 
 
 class ServerUpdate(BaseModel):
@@ -129,7 +129,7 @@ class ServerUpdate(BaseModel):
     install_on_start: bool | None = None
     auto_start: bool | None = None
     restart_on_error: bool | None = None
-    group_id: int | None = None
+    group_ids: list[int] | None = None
 
 
 class ServerRead(BaseModel):
@@ -156,7 +156,7 @@ class ServerRead(BaseModel):
     restart_count: int
     last_error: str | None
     last_error_at: datetime | None
-    group_id: int | None
+    group_ids: list[int]
     created_at: datetime
     updated_at: datetime
 

@@ -80,12 +80,29 @@ class TestMcpServerModel:
         db_session.add(group)
         await db_session.flush()
 
-        server = McpServer(name="grouped-server", path="grouped-server", group_id=group.id)
+        server = McpServer(name="grouped-server", path="grouped-server", groups=[group])
         db_session.add(server)
         await db_session.flush()
         await db_session.refresh(server)
 
-        assert server.group_id == group.id
+        assert server.group_ids == [group.id]
+
+    async def test_multiple_group_association(self, db_session: AsyncSession) -> None:
+        group_a = Group(name="group-a")
+        group_b = Group(name="group-b")
+        db_session.add_all([group_a, group_b])
+        await db_session.flush()
+
+        server = McpServer(
+            name="multi-grouped-server",
+            path="multi-grouped-server",
+            groups=[group_a, group_b],
+        )
+        db_session.add(server)
+        await db_session.flush()
+        await db_session.refresh(server)
+
+        assert set(server.group_ids) == {group_a.id, group_b.id}
 
 
 class TestApiKeyModel:

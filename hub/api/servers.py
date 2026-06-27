@@ -16,6 +16,7 @@ from hub.api.responses import ok, paginated
 from hub.auth.admin import get_current_admin
 from hub.config import get_settings
 from hub.database import get_db
+from hub.models.group import Group
 from hub.models.server import McpServer, ServerCreate, ServerRead, ServerStatus, ServerUpdate
 from hub.models.tool_call import ToolCallCount
 from hub.process.health import get_process_manager
@@ -41,6 +42,29 @@ async def _get_server_or_404(db: AsyncSession, name: str) -> McpServer:
     return server
 
 
+async def _load_groups(db: AsyncSession, group_ids: list[int]) -> list[Group]:
+    """Resolve group IDs to Group rows, rejecting any that do not exist."""
+    if not group_ids:
+        return []
+    unique_ids = list(dict.fromkeys(group_ids))
+    result = await db.execute(select(Group).where(Group.id.in_(unique_ids)))
+    groups = list(result.scalars().all())
+    found_ids = {group.id for group in groups}
+    missing = [gid for gid in unique_ids if gid not in found_ids]
+    if missing:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Group(s) not found: {missing}",
+        )
+    return groups
+
+
+async def _reload_server(db: AsyncSession, server_id: int) -> McpServer:
+    """Re-fetch a server so its ``groups`` relationship is eagerly loaded."""
+    result = await db.execute(select(McpServer).where(McpServer.id == server_id))
+    return result.scalar_one()
+
+
 @router.get("", summary="List all MCP servers")
 async def list_servers(
     _admin: AdminDep,
@@ -52,7 +76,7 @@ async def list_servers(
 ) -> dict[str, Any]:
     q = select(McpServer)
     if group_id is not None:
-        q = q.where(McpServer.group_id == group_id)
+        q = q.where(McpServer.groups.any(Group.id == group_id))
     if status_filter is not None:
         q = q.where(McpServer.status == status_filter)
 
@@ -103,12 +127,13 @@ async def create_server(
         install_on_start=payload.install_on_start,
         auto_start=payload.auto_start,
         restart_on_error=payload.restart_on_error,
-        group_id=payload.group_id,
         status=ServerStatus.stopped.value,
     )
+    if payload.group_ids:
+        server.groups = await _load_groups(db, payload.group_ids)
     db.add(server)
     await db.flush()
-    await db.refresh(server)
+    server = await _reload_server(db, server.id)
     logger.info("server_registered", server_name=server.name)
     return ok(ServerRead.model_validate(server))
 
@@ -154,11 +179,11 @@ async def update_server(
         server.auto_start = payload.auto_start
     if payload.restart_on_error is not None:
         server.restart_on_error = payload.restart_on_error
-    if "group_id" in payload.model_fields_set:
-        server.group_id = payload.group_id
+    if payload.group_ids is not None:
+        server.groups = await _load_groups(db, payload.group_ids)
 
     await db.flush()
-    await db.refresh(server)
+    server = await _reload_server(db, server.id)
     logger.info("server_updated", server_name=server.name)
     return ok(ServerRead.model_validate(server))
 

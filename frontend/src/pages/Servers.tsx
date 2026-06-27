@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react'
 import { configApi, groupsApi, logsApi, serversApi, type Group, type McpTool, type Server } from '@/lib/api'
 import { Card } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
-import { Select } from '@/components/ui/select'
 import { StatusBadge } from '@/components/ui/badge'
 import {
   Play, Square, RotateCcw, ChevronDown, ChevronUp, AlertTriangle,
@@ -126,9 +125,11 @@ export default function Servers() {
                       <code className="rounded bg-zinc-100 dark:bg-zinc-900 px-1.5 py-0.5 font-mono text-blue-600 dark:text-blue-300 border border-zinc-200 dark:border-transparent">
                         {serviceUrl}/mcp/server/{server.name}
                       </code>
-                      {server.group_id && (
+                      {server.group_ids.length > 0 && (
                         <span className="text-zinc-500">
-                          group: {groups.find((group) => group.id === server.group_id)?.name ?? server.group_id}
+                          groups: {server.group_ids
+                            .map((id) => groups.find((group) => group.id === id)?.name ?? id)
+                            .join(', ')}
                         </span>
                       )}
                     </div>
@@ -374,7 +375,7 @@ function ServerSettingsDialog({
   const [description, setDescription] = useState(server.description)
   const [autoStart, setAutoStart] = useState(server.auto_start)
   const [restartOnError, setRestartOnError] = useState(server.restart_on_error)
-  const [groupId, setGroupId] = useState<number | null>(server.group_id)
+  const [groupIds, setGroupIds] = useState<number[]>(server.group_ids)
   const [rows, setRows] = useState<ParameterRow[]>(() =>
     Object.entries(server.env_vars).map(([key, value], index) => ({
       id: `${key}-${index}`,
@@ -419,7 +420,7 @@ function ServerSettingsDialog({
         description,
         auto_start: autoStart,
         restart_on_error: restartOnError,
-        group_id: groupId,
+        group_ids: groupIds,
         env_vars: envVars,
       })
       await onSaved()
@@ -503,21 +504,40 @@ function ServerSettingsDialog({
           </label>
 
           <div className="space-y-1.5">
-            <span className="text-sm font-medium text-zinc-800 dark:text-zinc-200">Group</span>
-            <Select
-              value={groupId ?? ''}
-              onChange={(event) =>
-                setGroupId(event.target.value === '' ? null : Number(event.target.value))
-              }
-              aria-label="Assign server to group"
-            >
-              <option value="">No group</option>
-              {groups.map((group) => (
-                <option key={group.id} value={group.id}>
-                  {group.name}
-                </option>
-              ))}
-            </Select>
+            <span className="text-sm font-medium text-zinc-800 dark:text-zinc-200">Groups</span>
+            <p className="text-xs text-zinc-500 dark:text-zinc-400">
+              A server can belong to multiple groups. It is exposed on every selected group's endpoint.
+            </p>
+            {groups.length === 0 ? (
+              <p className="text-xs text-zinc-400 dark:text-zinc-500">No groups defined yet.</p>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {groups.map((group) => {
+                  const checked = groupIds.includes(group.id)
+                  return (
+                    <label
+                      key={group.id}
+                      className="inline-flex items-center gap-2 rounded-lg border border-zinc-200 dark:border-zinc-800 px-3 py-1.5 text-sm text-zinc-700 dark:text-zinc-300 cursor-pointer"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={(event) =>
+                          setGroupIds((current) =>
+                            event.target.checked
+                              ? [...current, group.id]
+                              : current.filter((id) => id !== group.id),
+                          )
+                        }
+                        aria-label={`Assign server to group ${group.name}`}
+                        className="h-4 w-4 rounded border-zinc-300 text-blue-600 focus:ring-blue-500"
+                      />
+                      {group.name}
+                    </label>
+                  )
+                })}
+              </div>
+            )}
           </div>
 
           <div className="space-y-3">

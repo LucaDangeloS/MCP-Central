@@ -61,10 +61,23 @@ export default function Groups() {
     }
   }
 
-  const updateServerGroup = async (server: Server, groupId: number | null) => {
+  const addServerToGroup = async (server: Server, groupId: number) => {
+    if (server.group_ids.includes(groupId)) return
     try {
       setError(null)
-      await serversApi.update(server.name, { group_id: groupId })
+      await serversApi.update(server.name, { group_ids: [...server.group_ids, groupId] })
+      await load()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update server group')
+    }
+  }
+
+  const removeServerFromGroup = async (server: Server, groupId: number) => {
+    try {
+      setError(null)
+      await serversApi.update(server.name, {
+        group_ids: server.group_ids.filter((id) => id !== groupId),
+      })
       await load()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to update server group')
@@ -157,12 +170,12 @@ export default function Groups() {
                   </div>
                   <div className="mt-3 space-y-2">
                     <div className="text-xs font-medium text-zinc-600 dark:text-zinc-400">MCP servers</div>
-                    {servers.filter((server) => server.group_id === g.id).length === 0 ? (
+                    {servers.filter((server) => server.group_ids.includes(g.id)).length === 0 ? (
                       <p className="text-xs text-zinc-400 dark:text-zinc-500">No servers in this group.</p>
                     ) : (
                       <div className="flex flex-wrap gap-2">
                         {servers
-                          .filter((server) => server.group_id === g.id)
+                          .filter((server) => server.group_ids.includes(g.id))
                           .map((server) => (
                             <span
                               key={server.id}
@@ -171,7 +184,7 @@ export default function Groups() {
                               {server.name}
                               <button
                                 type="button"
-                                onClick={() => updateServerGroup(server, null)}
+                                onClick={() => removeServerFromGroup(server, g.id)}
                                 aria-label={`Remove ${server.name} from ${g.name}`}
                                 className="text-zinc-400 hover:text-red-500 dark:text-zinc-500 dark:hover:text-red-400 transition-colors"
                               >
@@ -185,14 +198,14 @@ export default function Groups() {
                       value=""
                       onChange={(event) => {
                         const server = servers.find((item) => item.id === Number(event.target.value))
-                        if (server) updateServerGroup(server, g.id)
+                        if (server) addServerToGroup(server, g.id)
                       }}
                       aria-label={`Add MCP server to ${g.name}`}
                       className="w-auto text-xs py-1.5"
                     >
                       <option value="">Add server…</option>
                       {servers
-                        .filter((server) => server.group_id !== g.id)
+                        .filter((server) => !server.group_ids.includes(g.id))
                         .map((server) => (
                           <option key={server.id} value={server.id}>{server.name}</option>
                         ))}

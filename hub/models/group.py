@@ -9,6 +9,7 @@ from sqlalchemy import Boolean, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from hub.database import Base
+from hub.models.associations import server_groups
 from hub.models.base import TimestampMixin
 
 _NAME_PATTERN = r"^[a-z0-9][a-z0-9_-]{1,62}[a-z0-9]$"
@@ -30,7 +31,7 @@ class Group(Base, TimestampMixin):
 
     # Relationships
     servers: Mapped[list["McpServer"]] = relationship(  # type: ignore[name-defined]  # noqa: F821
-        "McpServer", back_populates="group", lazy="selectin"
+        "McpServer", secondary=server_groups, back_populates="groups", lazy="selectin"
     )
     api_keys: Mapped[list["ApiKey"]] = relationship(  # type: ignore[name-defined]  # noqa: F821
         "ApiKey", back_populates="group", lazy="selectin"
