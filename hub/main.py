@@ -146,7 +146,7 @@ def create_app() -> FastAPI:
 
     # MCP protocol endpoints (not versioned — follows MCP spec)
     app.include_router(create_mcp_discovery_router())
-    app.include_router(create_mcp_router())
+    app.include_router(create_mcp_router(logs.publish_log_entry))
 
     # Health check at /api/health (unversioned, for Docker healthcheck)
     @app.get("/api/health", tags=["health"], include_in_schema=False)

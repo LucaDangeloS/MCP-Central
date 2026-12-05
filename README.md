@@ -12,7 +12,22 @@ MCP Central is a self-hosted hub for deploying, managing, and proxying MCP serve
 - Runtime environment variables per server, injected on next start or restart.
 - SQLite persistence for configuration and logs.
 - Docker Compose deployment with persistent `data/` and `servers/` volumes.
-- Unified MCP proxy endpoints for routing requests to managed stdio MCP servers.
+- Unified MCP endpoints for managed stdio servers and remote MCP proxies.
+- API keys show the last time they were used on an MCP endpoint.
+
+## Remote MCP proxies
+
+Open **New → Remote Proxy** and enter the upstream URL. Choose Streamable HTTP or legacy
+HTTP + SSE and add a bearer token if required. Starting the proxy discovers and lists the
+upstream tools under **Servers**. MCP Central opens an upstream session for each tool call.
+Use package deployment for local stdio servers.
+
+Proxies require a hub API key by default. Assign a server key or use a key from an
+authenticated group that contains the server.
+Set a tool-call limit to cap the combined calls to that proxy across MCP endpoints.
+Limits reset on process restart and are enforced in one-minute windows.
+Upstream tool responses and errors appear under **Logs**. The upstream bearer token is
+encrypted using the hub's `SECRET_KEY`, so changing that key requires re-entering the token.
 
 ## Quick Start
 

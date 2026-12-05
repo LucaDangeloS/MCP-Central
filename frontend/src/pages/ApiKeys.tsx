@@ -196,6 +196,9 @@ export default function ApiKeys() {
                     <span className="ml-3 font-sans text-zinc-400 dark:text-zinc-500">
                       Created {formatDate(k.created_at)}
                     </span>
+                    <span className="ml-3 font-sans">
+                      Last used {k.last_used_at ? formatDate(k.last_used_at) : 'Never'}
+                    </span>
                   </div>
                 </div>
                 <button

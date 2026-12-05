@@ -43,11 +43,10 @@ export default function Endpoints() {
       <Card>
         <CardHeader>
           <CardTitle>Global Endpoint</CardTitle>
-          <Badge variant="info">All servers</Badge>
         </CardHeader>
         <EndpointRow url={`${serviceUrl}/mcp`} onCopy={copy} copied={copied} />
         <p className="text-xs text-zinc-500 mt-2">
-          Use this when the AI client should discover every running server. Tools are namespaced as{' '}
+          Lists running servers that the client can access. Tools are namespaced as{' '}
           <code className="text-blue-600 dark:text-blue-400">server__tool</code>.
         </p>
       </Card>
@@ -88,6 +87,7 @@ export default function Endpoints() {
                 <div className="flex items-center gap-2 mb-1.5">
                   <span className="text-sm text-zinc-800 dark:text-zinc-200 font-medium">{s.name}</span>
                   <StatusBadge status={s.status} />
+                  {s.require_api_key && <Badge variant="warning">API key required</Badge>}
                 </div>
                 <EndpointRow url={`${serviceUrl}/mcp/server/${s.name}`} onCopy={copy} copied={copied} />
                 <p className="mt-1 text-xs text-zinc-500">

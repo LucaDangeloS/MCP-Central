@@ -14,7 +14,8 @@ from __future__ import annotations
 
 import json
 import traceback
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
+from time import monotonic
 from typing import Any
 from urllib.parse import urlparse
 
@@ -24,12 +25,13 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from hub.auth.api_keys import hash_key
+from hub.auth.api_keys import hash_key, record_key_use
 from hub.config import get_settings
 from hub.database import get_db
 from hub.mcp.router import McpRouter, _jsonrpc_error
 from hub.models.api_key import ApiKey
 from hub.models.group import Group
+from hub.models.log_entry import LogEntry, LogLevel, LogStream
 from hub.models.server import McpServer
 from hub.process.health import get_process_manager
 
@@ -53,7 +55,7 @@ def create_mcp_discovery_router() -> APIRouter:
     return router
 
 
-def create_mcp_router() -> APIRouter:
+def create_mcp_router(publish_log_entry: Callable[[LogEntry], None] | None = None) -> APIRouter:
     """Factory that returns the FastAPI router for all /mcp endpoints."""
     router = APIRouter(prefix="/mcp", tags=["mcp"])
 
@@ -79,7 +81,7 @@ def create_mcp_router() -> APIRouter:
         return result.scalar_one()
 
     async def _server_endpoint_requires_key(db: AsyncSession, server: McpServer) -> bool:
-        if await _count_server_keys(db, server.id) > 0:
+        if server.require_api_key or await _count_server_keys(db, server.id) > 0:
             return True
         for group in server.groups:
             if group.require_api_key:
@@ -130,10 +132,28 @@ def create_mcp_router() -> APIRouter:
             return api_key
         raise HTTPException(status_code=403, detail="API key not authorised for this server")
 
+    rate_window = -1
+    rate_counts: dict[tuple[str, int], int] = {}
+
+    def _allow_call(scope: str, scope_id: int, limit: int) -> bool:
+        nonlocal rate_window
+        if limit <= 0:
+            return True
+        window = int(monotonic() // 60)
+        if window != rate_window:
+            rate_counts.clear()
+            rate_window = window
+        key = (scope, scope_id)
+        count = rate_counts.get(key, 0)
+        if count >= limit:
+            return False
+        rate_counts[key] = count + 1
+        return True
+
     async def _public_or_authorized_server_names(
         db: AsyncSession,
         request: Request,
-    ) -> list[str]:
+    ) -> tuple[list[str], ApiKey | None]:
         raw_key = _extract_api_key(request)
         api_key: ApiKey | None = None
         if raw_key is not None:
@@ -153,7 +173,7 @@ def create_mcp_router() -> APIRouter:
                 g.id for g in server.groups
             }:
                 names.add(server.name)
-        return sorted(names)
+        return sorted(names), api_key
 
     # ------------------------------------------------------------------ #
     # Shared JSON-RPC dispatch logic                                        #
@@ -164,6 +184,7 @@ def create_mcp_router() -> APIRouter:
         server_names: list[str] | None,
         hidden_tools: list[str],
         db: AsyncSession,
+        group: Group | None,
     ) -> dict[str, Any]:
         """Dispatch one JSON-RPC request.
 
@@ -201,18 +222,46 @@ def create_mcp_router() -> APIRouter:
         if method == "tools/call":
             tool_name: str = params.get("name", "")
             arguments: dict[str, Any] = params.get("arguments") or {}
-            # If a group/single-server scope is set, verify the tool belongs to it
-            if server_names is not None:
-                from hub.mcp.namespace import extract_server_name
+            from hub.mcp.namespace import extract_server_name
 
-                parsed = extract_server_name(tool_name)
-                if parsed is None or parsed[0] not in server_names:
-                    return _jsonrpc_error(
-                        req_id,
-                        code=-32602,
-                        message=f"Tool '{tool_name}' is not accessible on this endpoint.",
-                    )
-            return await mcp_router.route_tools_call(tool_name, arguments, req_id, db)
+            parsed = extract_server_name(tool_name)
+            if (
+                parsed is None
+                or tool_name in hidden_tools
+                or (server_names is not None and parsed[0] not in server_names)
+            ):
+                return _jsonrpc_error(
+                    req_id, -32602, f"Tool '{tool_name}' is not accessible on this endpoint."
+                )
+            server = await db.scalar(select(McpServer).where(McpServer.name == parsed[0]))
+            if server and parsed[1] in _json.loads(server.disabled_tools):
+                return _jsonrpc_error(req_id, -32602, f"Tool '{tool_name}' is disabled.")
+            if group and not _allow_call("group", group.id, group.rate_limit_rpm):
+                return _jsonrpc_error(req_id, -32029, "Group tool call rate limit exceeded.")
+            if server and not _allow_call("server", server.id, server.rate_limit_rpm):
+                return _jsonrpc_error(req_id, -32029, "Server tool call rate limit exceeded.")
+            remote = (
+                get_process_manager().remote_servers.get(server.name)
+                if server and server.source_type == "proxy"
+                else None
+            )
+            response = await mcp_router.route_tools_call(tool_name, arguments, req_id, db)
+            if remote and server:
+                raw = remote.redact(json.dumps(response, ensure_ascii=False))
+                failed = "error" in response or response.get("result", {}).get("isError", False)
+                entry = LogEntry(
+                    server_name=server.name,
+                    stream=LogStream.stdout.value,
+                    level=LogLevel.error.value if failed else LogLevel.info.value,
+                    message=remote.redact(f"Upstream response for {tool_name}"),
+                    raw=raw,
+                )
+                db.add(entry)
+                if publish_log_entry:
+                    await db.flush()
+                    await db.refresh(entry)
+                    publish_log_entry(entry)
+            return response
 
         if method == "ping":
             return {"jsonrpc": "2.0", "id": req_id, "result": {}}
@@ -245,15 +294,21 @@ def create_mcp_router() -> APIRouter:
         db: AsyncSession = Depends(get_db),
     ) -> Response:
         _validate_origin(request)
-        server_names = await _public_or_authorized_server_names(db, request)
-        return await _handle_request(request, server_names=server_names, hidden_tools=[], db=db)
+        server_names, api_key = await _public_or_authorized_server_names(db, request)
+        return await _handle_request(request, server_names, [], db, api_key)
 
     @router.get("", summary="Unified MCP SSE stream")
     async def mcp_discovery(
         request: Request,
+        db: AsyncSession = Depends(get_db),
     ) -> Response:
         _validate_origin(request)
-        return _handle_sse_get(request)
+        response = _handle_sse_get(request)
+        raw_key = _extract_api_key(request)
+        if raw_key is not None and response.status_code < 400:
+            await record_key_use(db, await _validate_raw_key(db, raw_key))
+            await db.commit()
+        return response
 
     # ------------------------------------------------------------------ #
     # POST /mcp/<group> — group-scoped endpoint                            #
@@ -273,7 +328,7 @@ def create_mcp_router() -> APIRouter:
             raise HTTPException(status_code=404, detail=f"Group '{group_name}' not found")
 
         api_key_required = group.require_api_key or await _count_group_keys(db, group.id) > 0
-        await _validate_group_key(db, request, group, api_key_required)
+        api_key = await _validate_group_key(db, request, group, api_key_required)
 
         # Get server names in this group
         srv_result = await db.execute(
@@ -281,15 +336,17 @@ def create_mcp_router() -> APIRouter:
                 McpServer.groups.any(Group.id == group.id),
             )
         )
-        server_names = [s.name for s in srv_result.scalars().all()]
+        server_names = [
+            server.name
+            for server in srv_result.scalars().all()
+            if api_key is not None or not await _server_endpoint_requires_key(db, server)
+        ]
 
         import json as _json
 
         hidden_tools: list[str] = _json.loads(group.hidden_tools)
 
-        return await _handle_request(
-            request, server_names=server_names, hidden_tools=hidden_tools, db=db
-        )
+        return await _handle_request(request, server_names, hidden_tools, db, api_key, group)
 
     # ------------------------------------------------------------------ #
     # POST /mcp/server/<name> — single-server passthrough                  #
@@ -312,9 +369,9 @@ def create_mcp_router() -> APIRouter:
             raise HTTPException(status_code=404, detail=f"Server '{server_name}' not found")
 
         api_key_required = await _server_endpoint_requires_key(db, server)
-        await _validate_server_key(db, request, server, api_key_required)
+        api_key = await _validate_server_key(db, request, server, api_key_required)
 
-        return await _handle_request(request, server_names=[server_name], hidden_tools=[], db=db)
+        return await _handle_request(request, [server_name], [], db, api_key)
 
     @router.get("/{group_name}", summary="MCP SSE stream scoped to a group")
     async def mcp_group_stream(
@@ -329,8 +386,8 @@ def create_mcp_router() -> APIRouter:
             raise HTTPException(status_code=404, detail=f"Group '{group_name}' not found")
 
         api_key_required = group.require_api_key or await _count_group_keys(db, group.id) > 0
-        await _validate_group_key(db, request, group, api_key_required)
-        return _handle_sse_get(request)
+        api_key = await _validate_group_key(db, request, group, api_key_required)
+        return await _authorized_sse_get(request, db, api_key)
 
     @router.get("/server/{server_name}", summary="MCP SSE stream for a single server")
     async def mcp_single_stream(
@@ -345,8 +402,17 @@ def create_mcp_router() -> APIRouter:
             raise HTTPException(status_code=404, detail=f"Server '{server_name}' not found")
 
         api_key_required = await _server_endpoint_requires_key(db, server)
-        await _validate_server_key(db, request, server, api_key_required)
-        return _handle_sse_get(request)
+        api_key = await _validate_server_key(db, request, server, api_key_required)
+        return await _authorized_sse_get(request, db, api_key)
+
+    async def _authorized_sse_get(
+        request: Request, db: AsyncSession, api_key: ApiKey | None
+    ) -> Response:
+        response = _handle_sse_get(request)
+        if api_key is not None and response.status_code < 400:
+            await record_key_use(db, api_key)
+            await db.commit()
+        return response
 
     # ------------------------------------------------------------------ #
     # Shared request handler                                               #
@@ -357,6 +423,8 @@ def create_mcp_router() -> APIRouter:
         server_names: list[str] | None,
         hidden_tools: list[str],
         db: AsyncSession,
+        api_key: ApiKey | None,
+        group: Group | None = None,
     ) -> Response:
         try:
             body = await request.json()
@@ -377,12 +445,13 @@ def create_mcp_router() -> APIRouter:
 
         requests = [message for message in messages if _is_jsonrpc_request(message)]
         if not requests:
+            await record_key_use(db, api_key)
             return Response(status_code=202)
 
         responses: list[dict[str, Any]] = []
         try:
             for message in requests:
-                responses.append(await _dispatch(message, server_names, hidden_tools, db))
+                responses.append(await _dispatch(message, server_names, hidden_tools, db, group))
         except Exception as exc:
             tb = traceback.format_exc()
             logger.error(
@@ -399,6 +468,7 @@ def create_mcp_router() -> APIRouter:
                 )
             ]
 
+        await record_key_use(db, api_key)
         payload: dict[str, Any] | list[dict[str, Any]]
         payload = responses if isinstance(body, list) else responses[0]
         if _client_accepts_sse(request):

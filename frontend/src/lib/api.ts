@@ -34,7 +34,10 @@ export interface Server {
   disabled_tools: string[]
   manifest_tools: McpTool[]
   python_version_constraint: string
-  source_type: 'package' | 'single_file' | 'codebase'
+  source_type: 'package' | 'single_file' | 'codebase' | 'proxy'
+  upstream_transport: 'streamable-http' | 'sse' | null
+  rate_limit_rpm: number
+  require_api_key: boolean
   install_on_start: boolean
   auto_start: boolean
   restart_on_error: boolean
@@ -78,6 +81,7 @@ export interface ApiKey {
   group_id: number | null
   server_id: number | null
   created_at: string
+  last_used_at: string | null
   deleted_at: string | null
 }
 
@@ -197,6 +201,18 @@ export const authApi = {
 // ------------------------------------------------------------------ //
 
 export const serversApi = {
+  createProxy: (data: {
+    name: string
+    description: string
+    auto_start: boolean
+    remote: {
+      url: string
+      transport: 'streamable-http' | 'sse'
+      token?: string
+      rate_limit_rpm: number
+      require_api_key: boolean
+    }
+  }) => request<ApiResponse<Server>>('/servers', { method: 'POST', body: JSON.stringify(data) }),
   list: (params?: { page?: number; page_size?: number; group_id?: number }) => {
     const q = new URLSearchParams()
     if (params?.page) q.set('page', String(params.page))
@@ -207,7 +223,7 @@ export const serversApi = {
   get: (name: string) => request<ApiResponse<Server>>(`/servers/${name}`),
   create: (data: { name: string; path: string; description?: string; entrypoint_module?: string; language?: Server['language']; launch_command?: string; launch_args?: string[]; auto_start?: boolean; restart_on_error?: boolean; group_ids?: number[]; env_vars?: Record<string, string> }) =>
     request<ApiResponse<Server>>('/servers', { method: 'POST', body: JSON.stringify(data) }),
-  update: (name: string, data: Partial<Pick<Server, 'description' | 'entrypoint_module' | 'language' | 'launch_command' | 'launch_args' | 'env_vars' | 'disabled_tools' | 'auto_start' | 'restart_on_error' | 'group_ids'>>) =>
+  update: (name: string, data: Partial<Pick<Server, 'description' | 'entrypoint_module' | 'language' | 'launch_command' | 'launch_args' | 'env_vars' | 'disabled_tools' | 'auto_start' | 'restart_on_error' | 'group_ids' | 'rate_limit_rpm' | 'require_api_key'>> & { upstream_token?: string | null }) =>
     request<ApiResponse<Server>>(`/servers/${name}`, { method: 'PATCH', body: JSON.stringify(data) }),
   delete: (name: string) => request<void>(`/servers/${name}`, { method: 'DELETE' }),
   start: (name: string) => request<ApiResponse<Server>>(`/servers/${name}/start`, { method: 'POST' }),

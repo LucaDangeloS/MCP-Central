@@ -12,7 +12,7 @@ const navItems = [
   { to: '/groups', icon: Layers, label: 'Groups' },
   { to: '/keys', icon: Key, label: 'API Keys' },
   { to: '/logs', icon: FileText, label: 'Logs' },
-  { to: '/upload', icon: Upload, label: 'Upload' },
+  { to: '/upload', icon: Upload, label: 'New' },
   { to: '/endpoints', icon: Plug, label: 'Endpoints' },
 ]
 

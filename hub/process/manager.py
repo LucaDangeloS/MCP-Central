@@ -23,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from hub.config import get_settings
 from hub.models.log_entry import LogLevel, LogStream
 from hub.models.server import McpServer, ServerStatus
+from hub.process.remote import RemoteServer
 from hub.process.sandbox import (
     SandboxConfig,
     ServerRuntime,
@@ -160,6 +161,7 @@ class ProcessManager:
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
         self._session_factory = session_factory
         self._processes: dict[str, _ServerProcess] = {}
+        self.remote_servers: dict[str, RemoteServer] = {}
         self._health_tasks: dict[str, asyncio.Task[None]] = {}
         self._log_tasks: dict[str, asyncio.Task[None]] = {}
         self._settings = get_settings()
@@ -205,6 +207,8 @@ class ProcessManager:
             await self._start_server_unlocked(server_name)
 
     async def _start_server_unlocked(self, server_name: str) -> None:
+        if server_name in self.remote_servers:
+            return
         if server_name in self._processes and self._processes[server_name].is_running:
             logger.warning("start_server_already_running", server_name=server_name)
             return
@@ -214,6 +218,10 @@ class ProcessManager:
             raise ValueError(f"Server '{server_name}' not found in database")
 
         await self._update_status(server_name, ServerStatus.starting, pid=None, last_error=None)
+
+        if server.source_type == "proxy":
+            await self._start_remote_server(server)
+            return
 
         config = self._make_sandbox_config(server)
 
@@ -301,12 +309,33 @@ class ProcessManager:
 
         logger.info("server_started", server_name=server_name, pid=sp.pid)
 
+    async def _start_remote_server(self, server: McpServer) -> None:
+        remote: RemoteServer | None = None
+        try:
+            remote = RemoteServer(server)
+            tools = await remote.discover_tools()
+        except Exception:
+            details = traceback.format_exc()
+            if remote:
+                details = remote.redact(details)
+            logger.error("remote_discovery_failed", server_name=server.name, traceback=details)
+            await self._update_status(server.name, ServerStatus.error, last_error=details)
+            raise RuntimeError(f"Remote MCP tool discovery failed:\n{details}") from None
+
+        await self._update_status(server.name, ServerStatus.running, pid=None)
+        self._get_mcp_router().register_tools(server.name, tools)
+        self.remote_servers[server.name] = remote
+
     async def stop_server(self, server_name: str) -> None:
         """Stop a running MCP server."""
         async with self._lifecycle_locks[server_name]:
             await self._stop_server_unlocked(server_name)
 
     async def _stop_server_unlocked(self, server_name: str) -> None:
+        if self.remote_servers.pop(server_name, None) is not None:
+            self._get_mcp_router().unregister_server(server_name)
+            await self._update_status(server_name, ServerStatus.stopped, pid=None)
+            return
         sp = self._processes.get(server_name)
         if sp is None:
             return
@@ -338,14 +367,15 @@ class ProcessManager:
             except Exception as exc:
                 logger.error("stop_server_error", server_name=name, error=str(exc))
 
-        names = list(self._processes.keys())
+        names = [*self._processes, *self.remote_servers]
         await asyncio.gather(*[_stop_with_error_logging(name) for name in names])
 
     def get_process(self, server_name: str) -> _ServerProcess | None:
         return self._processes.get(server_name)
 
     def list_running(self) -> list[str]:
-        return [name for name, sp in self._processes.items() if sp.is_running]
+        local = [name for name, sp in self._processes.items() if sp.is_running]
+        return [*local, *self.remote_servers]
 
     # ------------------------------------------------------------------ #
     # MCP stdio bridge — send a JSON-RPC message to the server             #
@@ -357,6 +387,9 @@ class ProcessManager:
         Returns the raw JSON-RPC response string, or None on timeout/error.
         Raises RuntimeError with the full stderr traceback if the process died.
         """
+        remote = self.remote_servers.get(server_name)
+        if remote is not None:
+            return await remote.call(message)
         sp = self._processes.get(server_name)
         if sp is None or not sp.is_running:
             raise RuntimeError(f"Server '{server_name}' is not running")

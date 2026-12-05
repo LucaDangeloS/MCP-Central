@@ -20,6 +20,7 @@ from hub.models.group import Group
 from hub.models.server import McpServer, ServerCreate, ServerRead, ServerStatus, ServerUpdate
 from hub.models.tool_call import ToolCallCount
 from hub.process.health import get_process_manager
+from hub.process.remote import encrypt_upstream_token
 
 logger = structlog.get_logger(__name__)
 
@@ -111,10 +112,11 @@ async def create_server(
             detail=f"Server named '{payload.name}' already exists",
         )
 
+    remote = payload.remote
     server = McpServer(
         name=payload.name,
         description=payload.description,
-        path=payload.path,
+        path=payload.name if remote else payload.path,
         entrypoint_module=payload.entrypoint_module,
         language=payload.language.value,
         launch_command=payload.launch_command,
@@ -123,10 +125,19 @@ async def create_server(
         disabled_tools=json.dumps(payload.disabled_tools),
         manifest_tools=json.dumps(payload.manifest_tools),
         python_version_constraint=payload.python_version_constraint,
-        source_type=payload.source_type,
+        source_type="proxy" if remote else payload.source_type,
+        upstream_url=str(remote.url) if remote else None,
+        upstream_transport=remote.transport if remote else None,
+        upstream_token=(
+            encrypt_upstream_token(remote.token.get_secret_value())
+            if remote and remote.token
+            else None
+        ),
+        rate_limit_rpm=remote.rate_limit_rpm if remote else 0,
+        require_api_key=remote.require_api_key if remote else False,
         install_on_start=payload.install_on_start,
         auto_start=payload.auto_start,
-        restart_on_error=payload.restart_on_error,
+        restart_on_error=payload.restart_on_error and remote is None,
         status=ServerStatus.stopped.value,
     )
     if payload.group_ids:
@@ -179,6 +190,18 @@ async def update_server(
         server.auto_start = payload.auto_start
     if payload.restart_on_error is not None:
         server.restart_on_error = payload.restart_on_error
+    if payload.rate_limit_rpm is not None:
+        server.rate_limit_rpm = payload.rate_limit_rpm
+    if payload.require_api_key is not None:
+        server.require_api_key = payload.require_api_key
+    if "upstream_token" in payload.model_fields_set:
+        if server.source_type != "proxy":
+            raise HTTPException(status_code=422, detail="Upstream tokens require a remote proxy")
+        server.upstream_token = (
+            encrypt_upstream_token(payload.upstream_token.get_secret_value())
+            if payload.upstream_token
+            else None
+        )
     if payload.group_ids is not None:
         server.groups = await _load_groups(db, payload.group_ids)
 
@@ -247,7 +270,7 @@ async def delete_server(
             },
         ) from exc
     try:
-        if await asyncio.to_thread(server_dir.exists):
+        if server.source_type != "proxy" and await asyncio.to_thread(server_dir.exists):
             await asyncio.to_thread(shutil.rmtree, server_dir)
     except Exception as exc:
         import traceback

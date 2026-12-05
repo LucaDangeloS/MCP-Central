@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button'
 import { StatusBadge } from '@/components/ui/badge'
 import { Upload as UploadIcon, CheckCircle, XCircle, FileCode } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { RemoteServerForm } from '@/components/RemoteServerForm'
 
 const DEFAULT_SERVER_CODE = `"""Single-file MCP server entrypoint.
 
@@ -35,7 +36,7 @@ export default function Upload() {
   const [dragging, setDragging] = useState(false)
   const [uploading, setUploading] = useState(false)
   const [creating, setCreating] = useState(false)
-  const [mode, setMode] = useState<'zip' | 'codebase' | 'editor'>('zip')
+  const [mode, setMode] = useState<'zip' | 'codebase' | 'editor' | 'proxy'>('zip')
   const [result, setResult] = useState<{ server: Server; message: string } | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [serverName, setServerName] = useState('')
@@ -135,14 +136,14 @@ export default function Upload() {
   return (
     <div className="space-y-5 max-w-4xl">
       <div>
-        <h1 className="text-xl font-bold text-zinc-900 dark:text-zinc-100">Deploy</h1>
+        <h1 className="text-xl font-bold text-zinc-900 dark:text-zinc-100">New MCP server</h1>
         <p className="text-sm text-zinc-500 dark:text-zinc-400 mt-0.5">
-          Upload Python, JavaScript, or TypeScript MCP packages, or create a single-file Python server
+          Deploy a package, write a single-file server, or connect a remote MCP endpoint.
         </p>
       </div>
 
       {/* Mode switcher */}
-      <div className="inline-flex rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-1">
+      <div className="inline-flex flex-wrap rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-1">
         <button
           type="button"
           onClick={() => setMode('zip')}
@@ -178,6 +179,18 @@ export default function Upload() {
           )}
         >
           Single-file Editor
+        </button>
+        <button
+          type="button"
+          onClick={() => { setResult(null); setError(null); setMode('proxy') }}
+          className={cn(
+            'rounded-md px-3 py-1.5 text-sm font-medium transition-colors',
+            mode === 'proxy'
+              ? 'bg-zinc-900 text-white dark:bg-zinc-100 dark:text-zinc-950'
+              : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100',
+          )}
+        >
+          Remote Proxy
         </button>
       </div>
 
@@ -237,6 +250,8 @@ export default function Upload() {
             </label>
           )}
         </div>
+      ) : mode === 'proxy' ? (
+        <RemoteServerForm />
       ) : (
         <Card>
           <CardHeader>
