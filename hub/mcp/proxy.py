@@ -15,7 +15,7 @@ from __future__ import annotations
 import json
 import traceback
 from collections.abc import AsyncIterator, Callable
-from time import monotonic
+from time import monotonic, perf_counter
 from typing import Any
 from urllib.parse import urlparse
 
@@ -245,21 +245,33 @@ def create_mcp_router(publish_log_entry: Callable[[LogEntry], None] | None = Non
                 if server and server.source_type == "proxy"
                 else None
             )
+            started = perf_counter()
             response = await mcp_router.route_tools_call(tool_name, arguments, req_id, db)
-            if remote and server:
-                raw = remote.redact(json.dumps(response, ensure_ascii=False))
-                failed = "error" in response or response.get("result", {}).get("isError", False)
+            if server:
+                result = response.get("result")
+                failed = "error" in response or (
+                    isinstance(result, dict) and result.get("isError") is True
+                )
+                if remote:
+                    stream = LogStream.stdout
+                    message = remote.redact(f"Upstream response for {tool_name}")
+                    raw = remote.redact(json.dumps(response, ensure_ascii=False))
+                else:
+                    stream = LogStream.hub
+                    outcome = "error" if failed else "success"
+                    duration_ms = round((perf_counter() - started) * 1000)
+                    message = f"Tool {parsed[1]} finished with {outcome} in {duration_ms} ms"
+                    raw = message
                 entry = LogEntry(
                     server_name=server.name,
-                    stream=LogStream.stdout.value,
+                    stream=stream.value,
                     level=LogLevel.error.value if failed else LogLevel.info.value,
-                    message=remote.redact(f"Upstream response for {tool_name}"),
+                    message=message,
                     raw=raw,
                 )
                 db.add(entry)
+                await db.commit()
                 if publish_log_entry:
-                    await db.flush()
-                    await db.refresh(entry)
                     publish_log_entry(entry)
             return response
 

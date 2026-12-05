@@ -311,6 +311,44 @@ class TestProcessManagerStartStop:
 
 
 class TestStderrCapture:
+    async def test_diagnostics_survive_burst_and_immediate_stop(
+        self, pm: ProcessManager, tmp_path: Path
+    ) -> None:
+        from sqlalchemy import select
+
+        from hub.models.log_entry import LogEntry
+
+        script = _ECHO_SERVER.replace(
+            "        resp =",
+            '        if req.get("method") == "ping":\n'
+            '            print(\'{"diagnostic": true}\', flush=True)\n'
+            '            for index in range(1200):\n'
+            '                print(f"stderr line {index}", file=sys.stderr, flush=True)\n'
+            "        resp =",
+        )
+        await _register_server(tmp_path, "burst-srv", script, _SessionFactory)
+        await pm.start_server("burst-srv")
+        try:
+            response = await pm.send_jsonrpc(
+                "burst-srv", '{"jsonrpc":"2.0","id":9,"method":"ping"}'
+            )
+            assert response is not None
+            assert json.loads(response)["id"] == 9
+        finally:
+            await pm.stop_server("burst-srv")
+
+        async with _SessionFactory() as db:
+            result = await db.scalars(
+                select(LogEntry).where(LogEntry.server_name == "burst-srv").order_by(LogEntry.id)
+            )
+            entries = result.all()
+        assert [entry.raw for entry in entries if entry.stream == "stdout"] == [
+            '{"diagnostic": true}'
+        ]
+        assert [
+            line for entry in entries if entry.stream == "stderr" for line in entry.raw.splitlines()
+        ] == [f"stderr line {index}" for index in range(1200)]
+
     async def test_stderr_lines_captured(self, pm: ProcessManager, tmp_path: Path) -> None:
         """Stderr output from MCP servers must be captured and stored in the DB."""
         from sqlalchemy import select
