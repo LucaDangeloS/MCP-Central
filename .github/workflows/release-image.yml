@@ -44,11 +44,16 @@ jobs:
           docker build \
             -t "${{ steps.image.outputs.name }}:${{ steps.tags.outputs.ref_tag }}" \
             -t "${{ steps.image.outputs.name }}:${{ steps.tags.outputs.sha_tag }}" \
-            -t "${{ steps.image.outputs.name }}:latest" \
             .
 
       - name: Push image
         run: |
           docker push "${{ steps.image.outputs.name }}:${{ steps.tags.outputs.ref_tag }}"
           docker push "${{ steps.image.outputs.name }}:${{ steps.tags.outputs.sha_tag }}"
+
+      # Running hubs install "latest" by themselves, so only main may publish it.
+      - name: Publish latest
+        if: github.ref == 'refs/heads/main'
+        run: |
+          docker tag "${{ steps.image.outputs.name }}:${{ steps.tags.outputs.sha_tag }}" "${{ steps.image.outputs.name }}:latest"
           docker push "${{ steps.image.outputs.name }}:latest"
