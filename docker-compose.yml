@@ -43,6 +43,14 @@ services:
       SERVER_RESTART_BACKOFF_SECONDS: "${SERVER_RESTART_BACKOFF_SECONDS:-5}"
       SERVER_HEALTH_CHECK_INTERVAL: "${SERVER_HEALTH_CHECK_INTERVAL:-30}"
 
+      # ---- Updates from Git ----
+      GIT_SYNC_SERVERS: "${GIT_SYNC_SERVERS:-}"
+      GIT_SYNC_URL: "${GIT_SYNC_URL:-}"
+      GIT_SYNC_OWNER: "${GIT_SYNC_OWNER:-}"
+      GIT_SYNC_BRANCH: "${GIT_SYNC_BRANCH:-main}"
+      GIT_SYNC_TOKEN: "${GIT_SYNC_TOKEN:-}"
+      GIT_SYNC_INTERVAL_SECONDS: "${GIT_SYNC_INTERVAL_SECONDS:-300}"
+
     # Drop all capabilities — we don't need any
     cap_drop:
       - ALL

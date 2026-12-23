@@ -100,6 +100,27 @@ Configuration is controlled through `.env`; there is only one `docker-compose.ym
 
 The Compose service is named `hub`, the container is named `mcp-central`, and the container always listens internally on port `8000`.
 
+## Updating Servers From Git
+
+MCP Central can keep servers up to date with their Forgejo repositories. List them in `.env`; each
+server follows the repository of the same name:
+
+```env
+GIT_SYNC_SERVERS=cars-mcp,vinted-mcp
+GIT_SYNC_URL=https://git.example.com
+GIT_SYNC_OWNER=owner
+GIT_SYNC_TOKEN=token-with-read-only-repository-access
+```
+
+Every five minutes the hub looks for a new commit on `main`, installs it and restarts that server. If
+the new version does not start, the previous one is put back and the reason appears in the hub logs;
+that commit is not tried again until the hub restarts. Good to know:
+
+- The server must already be deployed. Its settings, groups and API keys are kept.
+- The first check replaces the deployed files with the repository, so commit any local changes first.
+- A stopped server is not updated until you start it.
+- A commit that changes how the server is launched is refused; upload that version by hand.
+
 ## Volumes
 
 Docker Compose mounts two local runtime directories:

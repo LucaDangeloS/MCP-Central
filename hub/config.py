@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from functools import lru_cache
 from pathlib import Path
 
@@ -116,6 +117,32 @@ class Settings(BaseSettings):
         le=128,
         description="Maximum size of one stdout/stderr line from an MCP server process (MB)",
     )
+
+    # ------------------------------------------------------------------ #
+    # Updates from Git                                                     #
+    # ------------------------------------------------------------------ #
+    git_sync_servers: str = Field(
+        default="",
+        description="Comma-separated MCP servers to update from the repository of the same name",
+    )
+    git_sync_url: str = Field(default="", description="Forgejo URL, e.g. https://git.example.com")
+    git_sync_owner: str = Field(default="", description="Owner of the repositories")
+    git_sync_branch: str = Field(default="main", description="Branch to follow")
+    git_sync_token: str = Field(default="", description="Forgejo token with read access")
+    git_sync_interval_seconds: float = Field(default=300.0, ge=30.0)
+
+    @property
+    def git_sync_servers_list(self) -> list[str]:
+        return [item.strip() for item in self.git_sync_servers.split(",") if item.strip()]
+
+    @field_validator("git_sync_servers")
+    @classmethod
+    def validate_git_sync_servers(cls, value: str) -> str:
+        # These names become folder names, so "../x" must never get through.
+        for name in filter(None, (item.strip() for item in value.split(","))):
+            if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{1,62}[a-z0-9]", name):
+                raise ValueError(f"GIT_SYNC_SERVERS has an invalid server name: {name}")
+        return value
 
     @field_validator("service_url")
     @classmethod
