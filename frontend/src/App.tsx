@@ -10,6 +10,7 @@ import ApiKeys from '@/pages/ApiKeys'
 import Logs from '@/pages/Logs'
 import Upload from '@/pages/Upload'
 import Endpoints from '@/pages/Endpoints'
+import Settings from '@/pages/Settings'
 
 function RequireAuth({ children }: { children: React.ReactNode }) {
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated)
@@ -37,6 +38,7 @@ export default function App() {
           <Route path="logs" element={<ErrorBoundary><Logs /></ErrorBoundary>} />
           <Route path="upload" element={<ErrorBoundary><Upload /></ErrorBoundary>} />
           <Route path="endpoints" element={<ErrorBoundary><Endpoints /></ErrorBoundary>} />
+          <Route path="settings" element={<ErrorBoundary><Settings /></ErrorBoundary>} />
         </Route>
       </Routes>
     </BrowserRouter>

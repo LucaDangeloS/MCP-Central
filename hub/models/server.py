@@ -7,10 +7,11 @@ from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, HttpUrl, SecretStr, field_validator, model_validator
-from sqlalchemy import Boolean, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, Integer, String, Text, false
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from hub.database import Base
+from hub.git_url import normalize_git_url
 from hub.models.associations import server_groups
 from hub.models.base import TimestampMixin
 
@@ -70,6 +71,18 @@ class McpServer(Base, TimestampMixin):
     require_api_key: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     # Codebase-backed servers refresh dependencies on every start.
     install_on_start: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+
+    # Updates from Git
+    git_sync: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false()
+    )
+    # Repository address; empty means the one named after the server in the hub-wide address
+    git_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    git_commit: Mapped[str | None] = mapped_column(String(64), nullable=True)  # installed version
+    git_commit_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    git_latest_commit: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    git_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    git_error: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     # Lifecycle
     auto_start: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
@@ -142,6 +155,7 @@ class ServerCreate(BaseModel):
     auto_start: bool = True
     restart_on_error: bool = True
     group_ids: list[int] = Field(default_factory=list)
+    git_sync: bool | None = None  # None uses the hub-wide default
     remote: RemoteServerConfig | None = None
 
     @model_validator(mode="after")
@@ -164,9 +178,16 @@ class ServerUpdate(BaseModel):
     auto_start: bool | None = None
     restart_on_error: bool | None = None
     group_ids: list[int] | None = None
+    git_sync: bool | None = None
+    git_url: str | None = None  # "" goes back to the hub-wide address
     rate_limit_rpm: int | None = Field(default=None, ge=0, le=100_000)
     upstream_token: SecretStr | None = None
     require_api_key: bool | None = None
+
+    @field_validator("git_url")
+    @classmethod
+    def validate_git_url(cls, value: str | None) -> str | None:
+        return normalize_git_url(value) if value and value.strip() else value
 
 
 class ServerRead(BaseModel):
@@ -189,6 +210,13 @@ class ServerRead(BaseModel):
     rate_limit_rpm: int
     require_api_key: bool
     install_on_start: bool
+    git_sync: bool
+    git_url: str | None
+    git_commit: str | None
+    git_commit_message: str | None
+    git_latest_commit: str | None
+    git_checked_at: datetime | None
+    git_error: str | None
     auto_start: bool
     restart_on_error: bool
     status: str

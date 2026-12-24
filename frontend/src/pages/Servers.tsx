@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { configApi, groupsApi, logsApi, serversApi, type Group, type McpTool, type Server } from '@/lib/api'
+import { configApi, gitSyncApi, groupsApi, logsApi, serversApi, type GitSyncSettings, type Group, type McpTool, type Server } from '@/lib/api'
+import { SettingToggle } from '@/components/SettingToggle'
+import { GitDetails, GitSummary } from '@/components/GitStatus'
+import { repositoryUrl } from '@/lib/gitStatus'
 import { Card } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -26,13 +29,16 @@ export default function Servers() {
   const [editingServer, setEditingServer] = useState<Server | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [serviceUrl, setServiceUrl] = useState(window.location.origin)
+  const [gitSync, setGitSync] = useState<GitSyncSettings | null>(null)
 
   const load = async () => {
-    const [serverResp, groupResp, configResp] = await Promise.all([
+    const [serverResp, groupResp, configResp, gitSyncResp] = await Promise.all([
       serversApi.list({ page_size: 200 }),
       groupsApi.list(),
       configApi.get(),
+      gitSyncApi.get(),
     ])
+    setGitSync(gitSyncResp.data)
     setServers(serverResp.data)
     setGroups(groupResp.data)
     setServiceUrl(configResp.data.service_url)
@@ -133,6 +139,7 @@ export default function Servers() {
                             .join(', ')}
                         </span>
                       )}
+                      {gitSync && <GitSummary server={server} settings={gitSync} />}
                     </div>
                   </div>
                 </div>
@@ -195,7 +202,7 @@ export default function Servers() {
               </button>
 
               {expanded === server.id && (
-                <ExpandedServerCard server={server} onUpdated={load} />
+                <ExpandedServerCard server={server} gitSync={gitSync} onUpdated={load} />
               )}
             </Card>
           ))}
@@ -205,6 +212,7 @@ export default function Servers() {
       {editingServer && (
         <ServerSettingsDialog
           server={editingServer}
+          gitSettings={gitSync}
           groups={groups}
           onClose={() => setEditingServer(null)}
           onSaved={async () => {
@@ -219,9 +227,11 @@ export default function Servers() {
 
 function ExpandedServerCard({
   server,
+  gitSync,
   onUpdated,
 }: {
   server: Server
+  gitSync: GitSyncSettings | null
   onUpdated: () => void
 }) {
   const [totalCalls, setTotalCalls] = useState<number | null>(null)
@@ -241,6 +251,7 @@ function ExpandedServerCard({
         <Detail label="Total MCP calls" value={String(totalCalls)} />
       )}
       <Detail label="Registered" value={formatDate(server.created_at)} />
+      {gitSync && server.source_type !== 'proxy' && <GitDetails server={server} settings={gitSync} />}
 
       <ServerLiveLogs serverName={server.name} />
 
@@ -369,11 +380,13 @@ function ServerLiveLogs({ serverName }: { serverName: string }) {
 
 function ServerSettingsDialog({
   server,
+  gitSettings,
   groups,
   onClose,
   onSaved,
 }: {
   server: Server
+  gitSettings: GitSyncSettings | null
   groups: Group[]
   onClose: () => void
   onSaved: () => Promise<void>
@@ -381,6 +394,9 @@ function ServerSettingsDialog({
   const [description, setDescription] = useState(server.description)
   const [autoStart, setAutoStart] = useState(server.auto_start)
   const [restartOnError, setRestartOnError] = useState(server.restart_on_error)
+  const [gitSync, setGitSync] = useState(server.git_sync)
+  const [gitUrl, setGitUrl] = useState(server.git_url ?? '')
+  const defaultRepository = gitSettings && repositoryUrl({ ...server, git_url: null }, gitSettings)
   const isProxy = server.source_type === 'proxy'
   const [rateLimit, setRateLimit] = useState(String(server.rate_limit_rpm))
   const [requireApiKey, setRequireApiKey] = useState(server.require_api_key)
@@ -407,6 +423,17 @@ function ServerSettingsDialog({
 
   const removeRow = (id: string) => {
     setRows((current) => current.filter((row) => row.id !== id))
+  }
+
+  const detectRepository = async () => {
+    setError(null)
+    try {
+      const { data } = await serversApi.detectRepository(server.name)
+      if (data.git_url) setGitUrl(data.git_url)
+      else setError('The installed files have no .git folder with a remote. Enter the address instead.')
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to detect the repository')
+    }
   }
 
   const save = async () => {
@@ -437,7 +464,7 @@ function ServerSettingsDialog({
         description,
         auto_start: autoStart,
         group_ids: groupIds,
-        ...(isProxy ? { rate_limit_rpm: rate, require_api_key: requireApiKey } : { restart_on_error: restartOnError, env_vars: envVars }),
+        ...(isProxy ? { rate_limit_rpm: rate, require_api_key: requireApiKey } : { restart_on_error: restartOnError, git_sync: gitSync, git_url: gitUrl, env_vars: envVars }),
         ...(isProxy && (upstreamToken || removeUpstreamToken)
           ? { upstream_token: removeUpstreamToken ? null : upstreamToken }
           : {}),
@@ -543,6 +570,38 @@ function ServerSettingsDialog({
               className="h-4 w-4 rounded border-zinc-300 text-blue-600 focus:ring-blue-500"
             />
           </label>}
+
+          {!isProxy && (
+            <>
+              <SettingToggle
+                label="Update from Git"
+                description="Install new commits automatically. The first update replaces the code installed now."
+                checked={gitSync}
+                onChange={setGitSync}
+              />
+              <div className="space-y-1.5">
+                <label htmlFor="server-git-url" className="text-sm font-medium text-zinc-800 dark:text-zinc-200">
+                  Repository
+                </label>
+                <div className="flex gap-2">
+                  <Input
+                    id="server-git-url"
+                    value={gitUrl}
+                    placeholder={defaultRepository ?? 'https://git.example.com/owner/repository'}
+                    onChange={(event) => setGitUrl(event.target.value)}
+                  />
+                  <Button type="button" variant="secondary" size="sm" onClick={detectRepository}>
+                    Detect
+                  </Button>
+                </div>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                  {defaultRepository ? `Leave empty to use ${defaultRepository}. ` : ''}
+                  Detect looks for a .git folder in the installed files. Addresses on a different host than
+                  the one in Settings must be public.
+                </p>
+              </div>
+            </>
+          )}
 
           <div className="space-y-1.5">
             <span className="text-sm font-medium text-zinc-800 dark:text-zinc-200">Groups</span>

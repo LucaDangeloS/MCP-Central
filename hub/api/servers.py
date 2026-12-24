@@ -8,14 +8,17 @@ import shutil
 from typing import Annotated, Any
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from hub.api.git_sync import check_git_now
 from hub.api.responses import ok, paginated
 from hub.auth.admin import get_current_admin
 from hub.config import get_settings
 from hub.database import get_db
+from hub.git_url import detect_git_url
+from hub.models.git_sync import load_git_sync_settings
 from hub.models.group import Group
 from hub.models.server import McpServer, ServerCreate, ServerRead, ServerStatus, ServerUpdate
 from hub.models.tool_call import ToolCallCount
@@ -113,6 +116,9 @@ async def create_server(
         )
 
     remote = payload.remote
+    git_sync = payload.git_sync
+    if git_sync is None:
+        git_sync = (await load_git_sync_settings(db)).enabled_for_new_servers
     server = McpServer(
         name=payload.name,
         description=payload.description,
@@ -136,6 +142,7 @@ async def create_server(
         rate_limit_rpm=remote.rate_limit_rpm if remote else 0,
         require_api_key=remote.require_api_key if remote else False,
         install_on_start=payload.install_on_start,
+        git_sync=git_sync and remote is None,
         auto_start=payload.auto_start,
         restart_on_error=payload.restart_on_error and remote is None,
         status=ServerStatus.stopped.value,
@@ -165,6 +172,7 @@ async def update_server(
     payload: ServerUpdate,
     _admin: AdminDep,
     db: DbDep,
+    request: Request,
 ) -> dict[str, Any]:
     server = await _get_server_or_404(db, name)
 
@@ -190,6 +198,14 @@ async def update_server(
         server.auto_start = payload.auto_start
     if payload.restart_on_error is not None:
         server.restart_on_error = payload.restart_on_error
+    if payload.git_sync and server.source_type == "proxy":
+        raise HTTPException(status_code=422, detail="Remote proxies have no code to update")
+    if payload.git_sync is not None:
+        server.git_sync = payload.git_sync
+    if payload.git_url is not None and payload.git_url.strip() != (server.git_url or ""):
+        server.git_url = payload.git_url.strip() or None
+        server.git_commit = server.git_commit_message = server.git_latest_commit = None
+        server.git_checked_at = server.git_error = None
     if payload.rate_limit_rpm is not None:
         server.rate_limit_rpm = payload.rate_limit_rpm
     if payload.require_api_key is not None:
@@ -208,7 +224,17 @@ async def update_server(
     await db.flush()
     server = await _reload_server(db, server.id)
     logger.info("server_updated", server_name=server.name)
+    if payload.git_sync:
+        await db.commit()
+        check_git_now(request)
     return ok(ServerRead.model_validate(server))
+
+
+@router.get("/{name}/detected-repository", summary="Find the repository in the deployed files")
+async def detect_server_repository(name: str, _admin: AdminDep, db: DbDep) -> dict[str, Any]:
+    server = await _get_server_or_404(db, name)
+    server_dir = get_settings().servers_dir / server.path
+    return ok({"git_url": await asyncio.to_thread(detect_git_url, server_dir)})
 
 
 @router.get("/{name}/tools", summary="List tools exposed by a running MCP server")

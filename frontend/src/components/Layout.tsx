@@ -1,7 +1,7 @@
 import { NavLink, Outlet } from 'react-router-dom'
 import { cn } from '@/lib/utils'
 import {
-  LayoutDashboard, Server, Layers, Key, FileText, Upload, Plug, LogOut, Moon, Sun, Menu, X
+  LayoutDashboard, Server, Layers, Key, FileText, Upload, Plug, LogOut, Moon, Settings, Sun, Menu, X
 } from 'lucide-react'
 import { useState, useEffect } from 'react'
 import { useAuthStore } from '@/store/auth'
@@ -14,6 +14,7 @@ const navItems = [
   { to: '/logs', icon: FileText, label: 'Logs' },
   { to: '/upload', icon: Upload, label: 'New' },
   { to: '/endpoints', icon: Plug, label: 'Endpoints' },
+  { to: '/settings', icon: Settings, label: 'Settings' },
 ]
 
 export function Layout() {

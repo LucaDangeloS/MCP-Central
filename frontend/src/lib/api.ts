@@ -39,6 +39,13 @@ export interface Server {
   rate_limit_rpm: number
   require_api_key: boolean
   install_on_start: boolean
+  git_sync: boolean
+  git_url: string | null
+  git_commit: string | null
+  git_commit_message: string | null
+  git_latest_commit: string | null
+  git_checked_at: string | null
+  git_error: string | null
   auto_start: boolean
   restart_on_error: boolean
   status: 'stopped' | 'starting' | 'running' | 'error' | 'restarting'
@@ -115,6 +122,16 @@ export interface Stats {
     total_calls: number
     calls_by_server: Record<string, number>
   }
+}
+
+export interface GitSyncSettings {
+  enabled: boolean
+  enabled_for_new_servers: boolean
+  detect_repository: boolean
+  interval_minutes: number
+  repositories_url: string
+  branch: string
+  token_set: boolean
 }
 
 export interface RuntimeConfig {
@@ -223,12 +240,14 @@ export const serversApi = {
   get: (name: string) => request<ApiResponse<Server>>(`/servers/${name}`),
   create: (data: { name: string; path: string; description?: string; entrypoint_module?: string; language?: Server['language']; launch_command?: string; launch_args?: string[]; auto_start?: boolean; restart_on_error?: boolean; group_ids?: number[]; env_vars?: Record<string, string> }) =>
     request<ApiResponse<Server>>('/servers', { method: 'POST', body: JSON.stringify(data) }),
-  update: (name: string, data: Partial<Pick<Server, 'description' | 'entrypoint_module' | 'language' | 'launch_command' | 'launch_args' | 'env_vars' | 'disabled_tools' | 'auto_start' | 'restart_on_error' | 'group_ids' | 'rate_limit_rpm' | 'require_api_key'>> & { upstream_token?: string | null }) =>
+  update: (name: string, data: Partial<Pick<Server, 'description' | 'entrypoint_module' | 'language' | 'launch_command' | 'launch_args' | 'env_vars' | 'disabled_tools' | 'auto_start' | 'restart_on_error' | 'group_ids' | 'git_sync' | 'rate_limit_rpm' | 'require_api_key'>> & { upstream_token?: string | null; git_url?: string }) =>
     request<ApiResponse<Server>>(`/servers/${name}`, { method: 'PATCH', body: JSON.stringify(data) }),
   delete: (name: string) => request<void>(`/servers/${name}`, { method: 'DELETE' }),
   start: (name: string) => request<ApiResponse<Server>>(`/servers/${name}/start`, { method: 'POST' }),
   stop: (name: string) => request<ApiResponse<Server>>(`/servers/${name}/stop`, { method: 'POST' }),
   restart: (name: string) => request<ApiResponse<Server>>(`/servers/${name}/restart`, { method: 'POST' }),
+  detectRepository: (name: string) =>
+    request<ApiResponse<{ git_url: string | null }>>(`/servers/${name}/detected-repository`),
   tools: (name: string) => request<ApiResponse<McpTool[]>>(`/servers/${name}/tools`),
 }
 
@@ -299,6 +318,16 @@ export const statsApi = {
 
 export const configApi = {
   get: () => request<ApiResponse<RuntimeConfig>>('/config'),
+}
+
+// ------------------------------------------------------------------ //
+// Updates from Git                                                     //
+// ------------------------------------------------------------------ //
+
+export const gitSyncApi = {
+  get: () => request<ApiResponse<GitSyncSettings>>('/git-sync'),
+  update: (data: Partial<Omit<GitSyncSettings, 'token_set'>> & { token?: string }) =>
+    request<ApiResponse<GitSyncSettings>>('/git-sync', { method: 'PATCH', body: JSON.stringify(data) }),
 }
 
 // ------------------------------------------------------------------ //

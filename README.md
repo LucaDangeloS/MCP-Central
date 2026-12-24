@@ -102,19 +102,20 @@ The Compose service is named `hub`, the container is named `mcp-central`, and th
 
 ## Updating Servers From Git
 
-MCP Central can keep servers up to date with their Forgejo repositories. List them in `.env`; each
-server follows the repository of the same name:
+MCP Central can keep servers up to date with their Forgejo repositories. On the **Settings** page,
+enter the address of your repositories (such as `https://git.example.com/owner`) and a token with
+read-only repository access. The token is stored encrypted. The same page sets how often to check,
+whether new servers are updated by default, and a switch that pauses all updates.
 
-```env
-GIT_SYNC_SERVERS=cars-mcp,vinted-mcp
-GIT_SYNC_URL=https://git.example.com
-GIT_SYNC_OWNER=owner
-GIT_SYNC_TOKEN=token-with-read-only-repository-access
-```
+Then turn on **Update from Git** in a server's own settings. It follows the repository with the same
+name unless you enter a different address there. Uploaded files that include a `.git` folder can fill
+in the address for you. The token is only sent to the host set in Settings, so repositories elsewhere,
+such as on GitHub, must be public. The server's details show the installed commit, the last check and
+any problem.
 
-Every five minutes the hub looks for a new commit on `main`, installs it and restarts that server. If
-the new version does not start, the previous one is put back and the reason appears in the hub logs;
-that commit is not tried again until the hub restarts. Good to know:
+When there is a new commit, the hub installs it and restarts that server. If the new version does
+not start, the previous one is put back; that commit is not tried again until the hub restarts. Good
+to know:
 
 - The server must already be deployed. Its settings, groups and API keys are kept.
 - The first check replaces the deployed files with the repository, so commit any local changes first.

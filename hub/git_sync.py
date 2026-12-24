@@ -1,6 +1,6 @@
-"""Keep deployed MCP servers up to date with their Forgejo repositories.
+"""Keep deployed MCP servers up to date with their repositories on Forgejo or GitHub.
 
-Each server listed in GIT_SYNC_SERVERS follows the repository of the same name. A new commit is
+Each server with updates switched on follows its repository. A new commit is
 installed in place of the running code, and the previous code comes back if it does not start.
 """
 
@@ -12,12 +12,14 @@ import json
 import shutil
 import traceback
 import zipfile
+from contextlib import suppress
+from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Any
 
 import httpx
 import structlog
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from hub.api.logs import write_hub_log
@@ -31,14 +33,16 @@ from hub.api.upload import (
     _validate_manifest,
 )
 from hub.config import Settings
+from hub.models.git_sync import GitSyncSettings, load_git_sync_settings
 from hub.models.server import McpServer, ServerStatus
 from hub.process.manager import ProcessManager
+from hub.process.remote import decrypt_upstream_token
 
 logger = structlog.get_logger(__name__)
 
 
 class GitSync:
-    """Polls Forgejo and updates the configured MCP servers one at a time."""
+    """Checks for new commits and updates the MCP servers one at a time."""
 
     def __init__(
         self,
@@ -53,70 +57,122 @@ class GitSync:
         self._session_factory = session_factory
         self._transport = transport
         self._settle_seconds = settle_seconds
-        self._state_file = settings.data_dir / "git-sync.json"
-        self._deployed: dict[str, str] = {}
-        # Kept in memory only, so restarting the hub tries a failed commit again.
-        self._failed: dict[str, str] = {}
+        self._wake = asyncio.Event()
+        # Commit and reason per server. Kept in memory only, so restarting the hub tries again.
+        self._failed: dict[str, tuple[str, str]] = {}
 
     async def prepare(self) -> None:
-        """Load the deployed commits and undo any update the last shutdown interrupted."""
-        if self._state_file.exists():
-            self._deployed = json.loads(await asyncio.to_thread(self._state_file.read_text))
-        for name in self._settings.git_sync_servers_list:
-            if self._previous_dir(name).exists():
-                await asyncio.to_thread(self._restore, name)
-                logger.warning("git_sync_restored_interrupted_update", server_name=name)
+        """Undo any update the last shutdown interrupted."""
+        for previous in list(self._settings.servers_dir.glob(".*.previous")):
+            name = previous.name[1 : -len(".previous")]
+            await asyncio.to_thread(self._restore, name)
+            logger.warning("git_sync_restored_interrupted_update", server_name=name)
+
+    def wake(self) -> None:
+        """Check again now, using the current settings."""
+        self._wake.set()
 
     async def run(self) -> None:
         """Check for new commits until cancelled."""
         while True:
-            await self.check_all()
-            await asyncio.sleep(self._settings.git_sync_interval_seconds)
+            self._wake.clear()
+            minutes = 5
+            try:
+                async with self._session_factory() as db:
+                    options = await load_git_sync_settings(db)
+                minutes = options.interval_minutes
+                if options.enabled:
+                    await self.check_all(options)
+            except Exception as exc:
+                # The next check must still happen.
+                logger.error("git_sync_failed", error=str(exc), traceback=traceback.format_exc())
+            with suppress(TimeoutError):
+                await asyncio.wait_for(self._wake.wait(), minutes * 60)
 
-    async def check_all(self) -> None:
+    async def check_all(self, options: GitSyncSettings) -> None:
+        async with self._session_factory() as db:
+            result = await db.execute(
+                select(McpServer).where(
+                    McpServer.git_sync.is_(True), McpServer.source_type != "proxy"
+                )
+            )
+            servers = result.scalars().all()
         async with httpx.AsyncClient(
-            base_url=f"{self._settings.git_sync_url}/api/v1/repos/{self._settings.git_sync_owner}",
-            headers={"Authorization": f"token {self._settings.git_sync_token}"},
-            timeout=30,
-            transport=self._transport,
+            timeout=30, follow_redirects=True, transport=self._transport
         ) as client:
-            for name in self._settings.git_sync_servers_list:
+            for server in servers:
+                error = None
                 try:
-                    await self._check(client, name)
+                    await self._check(client, server, options)
                 except Exception as exc:
                     # One unreachable repository must not stop the others.
-                    logger.error("git_sync_check_failed", server_name=name, error=str(exc))
-                    await write_hub_log(
-                        "error", f"git_sync {name}: check failed: {exc}", traceback.format_exc()
-                    )
+                    error = str(exc) or type(exc).__name__
+                    if error != server.git_error:
+                        logger.error("git_sync_check_failed", server_name=server.name, error=error)
+                        await write_hub_log(
+                            "error",
+                            f"git_sync {server.name}: check failed: {error}",
+                            traceback.format_exc(),
+                        )
+                await self._save(server.name, git_checked_at=datetime.now(UTC), git_error=error)
 
-    async def _check(self, client: httpx.AsyncClient, name: str) -> None:
-        response = await client.get(f"/{name}/branches/{self._settings.git_sync_branch}")
+    async def _check(
+        self, client: httpx.AsyncClient, server: McpServer, options: GitSyncSettings
+    ) -> None:
+        name = server.name
+        if server.path != name:
+            raise ValueError(f"the server's folder is '{server.path}', not '{name}'")
+        if not server.git_url and not options.repositories_url:
+            raise ValueError("no repository address is set")
+        url = server.git_url or f"{options.repositories_url}/{name}"
+        root, owner, repository = url.rsplit("/", 2)
+        on_github = root == "https://github.com"
+        api = "https://api.github.com" if on_github else f"{root}/api/v1"
+        api = f"{api}/repos/{owner}/{repository}"
+        headers = {}
+        # A server can point anywhere, so the token only goes to the host it was entered for.
+        if options.token and root == options.repositories_url.rpartition("/")[0]:
+            headers["Authorization"] = f"token {decrypt_upstream_token(options.token)}"
+
+        response = await client.get(f"{api}/branches/{options.branch}", headers=headers)
+        if response.status_code == httpx.codes.NOT_FOUND:
+            raise ValueError(f"cannot read the '{options.branch}' branch of {url}")
         response.raise_for_status()
-        commit = str(response.json()["commit"]["id"])
-        if commit in (self._deployed.get(name), self._failed.get(name)):
+        latest = response.json()["commit"]
+        commit = str(latest["sha" if on_github else "id"])
+        message = str((latest["commit"] if on_github else latest).get("message", ""))
+        if commit != server.git_latest_commit:
+            await self._save(name, git_latest_commit=commit)
+        if commit == server.git_commit:
             return
-
-        server = await self._load(name)
-        if server is None:
-            raise ValueError(f"server '{name}' is not registered in MCP Central")
+        failed_commit, reason = self._failed.get(name, ("", ""))
+        if commit == failed_commit:
+            raise RuntimeError(reason)
         if server.status == ServerStatus.stopped.value:
             return  # Stopped on purpose: update it once it is started again.
 
-        archive = await client.get(f"/{name}/archive/{commit}.zip")
+        archive_path = f"zipball/{commit}" if on_github else f"archive/{commit}.zip"
+        archive = await client.get(f"{api}/{archive_path}", headers=headers)
         archive.raise_for_status()
         try:
             manifest = await asyncio.to_thread(self._unpack, name, archive.content)
             self._check_run_settings(server, manifest)
             await self._install(name)
         except Exception as exc:
-            self._failed[name] = commit
+            reason = f"commit {commit[:7]} was not installed: {exc}"
+            self._failed[name] = (commit, reason)
             await asyncio.to_thread(shutil.rmtree, self._new_dir(name), True)
-            raise RuntimeError(f"commit {commit[:7]} was not installed: {exc}") from exc
+            raise RuntimeError(reason) from exc
 
-        await self._save_metadata(name, manifest)
-        self._deployed[name] = commit
-        await asyncio.to_thread(self._write_state)
+        # Settings (env_vars) stay as they are: adding a new one as "" instead of leaving it
+        # unset can crash a server the next time it starts.
+        await self._save(
+            name,
+            description=str(manifest.get("description", "")),
+            manifest_tools=json.dumps(_manifest_tools(manifest)),
+            git_commit=commit,
+            git_commit_message=message.partition("\n")[0],
+        )
         logger.info("git_sync_updated", server_name=name, commit=commit)
         await write_hub_log("info", f"git_sync {name}: updated to {commit[:7]}")
 
@@ -150,7 +206,7 @@ class GitSync:
         files: dict[str, bytes] = {}
         with zipfile.ZipFile(io.BytesIO(content)) as archive:
             for entry in archive.infolist():
-                # Forgejo puts everything inside one folder named after the repository.
+                # The archive holds everything inside one folder.
                 parts = PurePosixPath(entry.filename).parts[1:]
                 if entry.is_dir() or not parts:
                     continue
@@ -195,15 +251,9 @@ class GitSync:
         if wanted != current:
             raise ValueError("the launch settings changed; upload this version by hand")
 
-    async def _save_metadata(self, name: str, manifest: dict[str, Any]) -> None:
-        # Settings (env_vars) stay as they are: adding a new one as "" instead of leaving it
-        # unset can crash a server the next time it starts.
+    async def _save(self, name: str, **values: Any) -> None:
         async with self._session_factory() as db:
-            server = (
-                await db.execute(select(McpServer).where(McpServer.name == name))
-            ).scalar_one()
-            server.description = str(manifest.get("description", ""))
-            server.manifest_tools = json.dumps(_manifest_tools(manifest))
+            await db.execute(update(McpServer).where(McpServer.name == name).values(**values))
             await db.commit()
 
     async def _load(self, name: str) -> McpServer | None:
@@ -227,8 +277,3 @@ class GitSync:
     def _restore(self, name: str) -> None:
         shutil.rmtree(self._live_dir(name), ignore_errors=True)
         self._previous_dir(name).rename(self._live_dir(name))
-
-    def _write_state(self) -> None:
-        temporary = self._state_file.with_suffix(".tmp")
-        temporary.write_text(json.dumps(self._deployed, indent=2) + "\n")
-        temporary.replace(self._state_file)

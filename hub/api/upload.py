@@ -21,6 +21,8 @@ from hub.api.responses import ok
 from hub.auth.admin import get_current_admin
 from hub.config import get_settings
 from hub.database import get_db
+from hub.git_url import detect_git_url
+from hub.models.git_sync import load_git_sync_settings
 from hub.models.server import McpServer, ServerLanguage, ServerRead, ServerStatus
 
 logger = structlog.get_logger(__name__)
@@ -248,6 +250,16 @@ def _check_zip_slip(zip_ref: zipfile.ZipFile, target_dir: Path) -> list[str]:
     return dangerous
 
 
+async def _git_settings(db: AsyncSession, target_dir: Path) -> dict[str, Any]:
+    """Git fields of a new server, following the hub-wide defaults."""
+    options = await load_git_sync_settings(db)
+    detect = options.detect_repository
+    return {
+        "git_sync": options.enabled_for_new_servers,
+        "git_url": await asyncio.to_thread(detect_git_url, target_dir) if detect else None,
+    }
+
+
 async def _target_dir_exists(target_dir: Path) -> bool:
     return await asyncio.to_thread(target_dir.exists)
 
@@ -456,6 +468,7 @@ async def upload_server(
         install_on_start=False,
         auto_start=True,
         restart_on_error=True,
+        **await _git_settings(db, target_dir),
         status=ServerStatus.stopped.value,
     )
     db.add(server)
@@ -628,6 +641,7 @@ async def upload_codebase_server(
             install_on_start=True,
             auto_start=auto_start,
             restart_on_error=True,
+            **await _git_settings(db, target_dir),
             status=ServerStatus.stopped.value,
         )
         db.add(server)
@@ -646,6 +660,9 @@ async def upload_codebase_server(
         server.manifest_tools = json.dumps(manifest_tools)
         server.python_version_constraint = manifest.get("python_version", "")
         server.source_type = "codebase"
+        server.git_commit = None  # no longer the version from Git
+        server.git_commit_message = None
+        server.git_url = server.git_url or (await _git_settings(db, target_dir))["git_url"]
         server.install_on_start = True
         server.auto_start = auto_start
         await db.flush()
@@ -749,6 +766,7 @@ async def create_single_file_server(
         install_on_start=False,
         auto_start=payload.auto_start,
         restart_on_error=True,
+        **await _git_settings(db, target_dir),
         status=ServerStatus.stopped.value,
     )
     db.add(server)
