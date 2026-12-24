@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import AsyncGenerator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from typing import Any
 
 import structlog
@@ -15,6 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from hub.api import auth, config, groups, keys, logs, servers, stats, upload
 from hub.config import get_settings
 from hub.database import AsyncSessionLocal, init_db
+from hub.git_sync import GitSync
 from hub.logging_setup import configure_logging
 from hub.mcp.proxy import create_mcp_discovery_router, create_mcp_router
 from hub.process.manager import ProcessManager
@@ -48,7 +50,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     # Initialise process manager and auto-start servers
     _process_manager = ProcessManager(AsyncSessionLocal)
+    git_sync = GitSync(settings, _process_manager, AsyncSessionLocal)
+    await git_sync.prepare()
     await _process_manager.start_all_auto_start()
+    git_sync_task = (
+        asyncio.create_task(git_sync.run()) if settings.git_sync_servers_list else None
+    )
 
     logger.info(
         "hub_started",
@@ -69,6 +76,10 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
 
     logger.info("hub_stopping")
     await logs.write_hub_log("info", "hub_stopping")
+    if git_sync_task:
+        git_sync_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await git_sync_task
     if _process_manager:
         await _process_manager.stop_all()
 
@@ -146,7 +157,7 @@ def create_app() -> FastAPI:
 
     # MCP protocol endpoints (not versioned — follows MCP spec)
     app.include_router(create_mcp_discovery_router())
-    app.include_router(create_mcp_router())
+    app.include_router(create_mcp_router(logs.publish_log_entry))
 
     # Health check at /api/health (unversioned, for Docker healthcheck)
     @app.get("/api/health", tags=["health"], include_in_schema=False)

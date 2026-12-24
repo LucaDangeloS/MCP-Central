@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 from sqlalchemy import ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -26,6 +26,7 @@ class ApiKey(Base, TimestampMixin):
     key_prefix: Mapped[str] = mapped_column(String(8), nullable=False)
     # Optional description
     description: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    last_used_at: Mapped[datetime | None] = mapped_column(nullable=True)
 
     group_id: Mapped[int | None] = mapped_column(
         Integer,
@@ -77,6 +78,12 @@ class ApiKeyRead(BaseModel):
     group_id: int | None
     server_id: int | None
     created_at: datetime
+    last_used_at: datetime | None = None
+
+    @field_validator("last_used_at")
+    @classmethod
+    def use_utc(cls, value: datetime | None) -> datetime | None:
+        return value.replace(tzinfo=UTC) if value and value.tzinfo is None else value
 
 
 class ApiKeyCreated(ApiKeyRead):

@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import structlog
-from sqlalchemy import select
+from sqlalchemy.dialects.sqlite import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from hub.mcp.namespace import extract_server_name, namespace_tool_name
@@ -130,8 +130,10 @@ class McpRouter:
         )
 
         try:
-            await record_tool_call(db, server_name, original_tool)
-            raw_response = await self._pm.send_jsonrpc(server_name, sub_request)
+            try:
+                raw_response = await self._pm.send_jsonrpc(server_name, sub_request)
+            finally:
+                await record_tool_call(db, server_name, original_tool)
         except Exception as exc:
             tb = traceback.format_exc()
             logger.error(
@@ -177,25 +179,19 @@ class McpRouter:
 
 async def record_tool_call(db: AsyncSession, server_name: str, tool_name: str) -> None:
     """Increment the aggregate counter for one routed tool call."""
-    result = await db.execute(
-        select(ToolCallCount).where(
-            ToolCallCount.server_name == server_name,
-            ToolCallCount.tool_name == tool_name,
+    now = datetime.now(UTC)
+    await db.execute(
+        insert(ToolCallCount)
+        .values(server_name=server_name, tool_name=tool_name, call_count=1, last_called_at=now)
+        .on_conflict_do_update(
+            index_elements=[ToolCallCount.server_name, ToolCallCount.tool_name],
+            set_={
+                "call_count": ToolCallCount.call_count + 1,
+                "last_called_at": now,
+                "updated_at": now,
+            },
         )
     )
-    counter = result.scalar_one_or_none()
-    now = datetime.now(UTC)
-    if counter is None:
-        counter = ToolCallCount(
-            server_name=server_name,
-            tool_name=tool_name,
-            call_count=1,
-            last_called_at=now,
-        )
-        db.add(counter)
-        return
-    counter.call_count += 1
-    counter.last_called_at = now
 
 
 def _jsonrpc_error(

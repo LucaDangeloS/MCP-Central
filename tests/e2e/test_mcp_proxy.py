@@ -359,9 +359,10 @@ class TestMcpHttpEndpoints:
         )
         mock_pm = MagicMock()
         mock_pm.list_running.return_value = ["usage-srv"]
-        mock_pm.send_jsonrpc = AsyncMock(
-            return_value=json.dumps({"jsonrpc": "2.0", "id": 7, "result": {"content": []}})
-        )
+        mock_pm.send_jsonrpc = AsyncMock(side_effect=[
+            json.dumps({"jsonrpc": "2.0", "id": 7, "result": {"content": []}}),
+            json.dumps({"jsonrpc": "2.0", "id": 8, "result": {"isError": True, "content": []}}),
+        ])
         mock_pm._mcp_router = McpRouter(mock_pm)
         mock_pm._mcp_router.register_tools("usage-srv", [{"name": "search"}])
 
@@ -375,7 +376,7 @@ class TestMcpHttpEndpoints:
                     "jsonrpc": "2.0",
                     "id": 7,
                     "method": "tools/call",
-                    "params": {"name": "usage-srv__search", "arguments": {"q": "one"}},
+                    "params": {"name": "usage-srv__search", "arguments": {"q": "private-input"}},
                 },
             )
             second = await client.post(
@@ -390,12 +391,19 @@ class TestMcpHttpEndpoints:
             tools = await client.get("/api/v1/servers/usage-srv/tools", headers=auth_headers)
 
         stats = await client.get("/api/v1/stats", headers=auth_headers)
+        logs = await client.get("/api/v1/logs?server_name=usage-srv", headers=auth_headers)
 
         assert first.status_code == 200
         assert second.status_code == 200
         assert tools.json()["data"][0]["call_count"] == 2
         assert stats.json()["data"]["tools"]["calls_by_server"] == {"usage-srv": 2}
         assert stats.json()["data"]["tools"]["total_calls"] == 2
+        entries = logs.json()["data"]
+        assert {entry["level"] for entry in entries} == {"info", "error"}
+        assert len(entries) == 2
+        assert all(entry["message"].startswith("Tool search finished with ") for entry in entries)
+        assert all(entry["message"].endswith(" ms") for entry in entries)
+        assert "private-input" not in logs.text
 
     async def test_invalid_json_body_returns_parse_error(self, client: AsyncClient) -> None:
         resp = await client.post(

@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import enum
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, HttpUrl, SecretStr, field_validator, model_validator
 from sqlalchemy import Boolean, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -63,6 +63,11 @@ class McpServer(Base, TimestampMixin):
     )
     # Deployment kind: package, single_file, or codebase
     source_type: Mapped[str] = mapped_column(String(32), nullable=False, default="package")
+    upstream_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    upstream_transport: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    upstream_token: Mapped[str | None] = mapped_column(Text, nullable=True)
+    rate_limit_rpm: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    require_api_key: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     # Codebase-backed servers refresh dependencies on every start.
     install_on_start: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
 
@@ -98,10 +103,32 @@ class McpServer(Base, TimestampMixin):
 # ------------------------------------------------------------------ #
 
 
+class RemoteServerConfig(BaseModel):
+    url: HttpUrl
+    transport: Literal["streamable-http", "sse"] = "streamable-http"
+    token: SecretStr | None = None
+    rate_limit_rpm: int = Field(default=0, ge=0, le=100_000)
+    require_api_key: bool = True
+
+    @field_validator("url")
+    @classmethod
+    def validate_url(cls, url: HttpUrl) -> HttpUrl:
+        if url.username is not None or url.password is not None or url.fragment is not None:
+            raise ValueError("Use a URL without credentials or a fragment")
+        return url
+
+    @field_validator("token")
+    @classmethod
+    def validate_token(cls, token: SecretStr | None) -> SecretStr | None:
+        if token and any(not 33 <= ord(char) <= 126 for char in token.get_secret_value()):
+            raise ValueError("Bearer token must contain only visible ASCII characters")
+        return token
+
+
 class ServerCreate(BaseModel):
     name: str = Field(..., pattern=_NAME_PATTERN)
     description: str = Field(default="", max_length=500)
-    path: str
+    path: str = ""
     entrypoint_module: str = "main"
     language: ServerLanguage = ServerLanguage.python
     launch_command: str = ""
@@ -115,6 +142,13 @@ class ServerCreate(BaseModel):
     auto_start: bool = True
     restart_on_error: bool = True
     group_ids: list[int] = Field(default_factory=list)
+    remote: RemoteServerConfig | None = None
+
+    @model_validator(mode="after")
+    def validate_source(self) -> ServerCreate:
+        if self.remote is None and (self.source_type == "proxy" or not self.path):
+            raise ValueError("A server requires either a local path or a remote configuration")
+        return self
 
 
 class ServerUpdate(BaseModel):
@@ -130,6 +164,9 @@ class ServerUpdate(BaseModel):
     auto_start: bool | None = None
     restart_on_error: bool | None = None
     group_ids: list[int] | None = None
+    rate_limit_rpm: int | None = Field(default=None, ge=0, le=100_000)
+    upstream_token: SecretStr | None = None
+    require_api_key: bool | None = None
 
 
 class ServerRead(BaseModel):
@@ -148,6 +185,9 @@ class ServerRead(BaseModel):
     manifest_tools: list[dict[str, Any]]
     python_version_constraint: str
     source_type: str
+    upstream_transport: str | None
+    rate_limit_rpm: int
+    require_api_key: bool
     install_on_start: bool
     auto_start: bool
     restart_on_error: bool

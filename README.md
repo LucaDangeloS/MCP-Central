@@ -12,7 +12,22 @@ MCP Central is a self-hosted hub for deploying, managing, and proxying MCP serve
 - Runtime environment variables per server, injected on next start or restart.
 - SQLite persistence for configuration and logs.
 - Docker Compose deployment with persistent `data/` and `servers/` volumes.
-- Unified MCP proxy endpoints for routing requests to managed stdio MCP servers.
+- Unified MCP endpoints for managed stdio servers and remote MCP proxies.
+- API keys show the last time they were used on an MCP endpoint.
+
+## Remote MCP proxies
+
+Open **New → Remote Proxy** and enter the upstream URL. Choose Streamable HTTP or legacy
+HTTP + SSE and add a bearer token if required. Starting the proxy discovers and lists the
+upstream tools under **Servers**. MCP Central opens an upstream session for each tool call.
+Use package deployment for local stdio servers.
+
+Proxies require a hub API key by default. Assign a server key or use a key from an
+authenticated group that contains the server.
+Set a tool-call limit to cap the combined calls to that proxy across MCP endpoints.
+Limits reset on process restart and are enforced in one-minute windows.
+Upstream tool responses and errors appear under **Logs**. The upstream bearer token is
+encrypted using the hub's `SECRET_KEY`, so changing that key requires re-entering the token.
 
 ## Quick Start
 
@@ -84,6 +99,27 @@ Configuration is controlled through `.env`; there is only one `docker-compose.ym
 | `HUB_CPU_LIMIT` | `2.0` | Docker resource CPU limit for the hub service. |
 
 The Compose service is named `hub`, the container is named `mcp-central`, and the container always listens internally on port `8000`.
+
+## Updating Servers From Git
+
+MCP Central can keep servers up to date with their Forgejo repositories. List them in `.env`; each
+server follows the repository of the same name:
+
+```env
+GIT_SYNC_SERVERS=cars-mcp,vinted-mcp
+GIT_SYNC_URL=https://git.example.com
+GIT_SYNC_OWNER=owner
+GIT_SYNC_TOKEN=token-with-read-only-repository-access
+```
+
+Every five minutes the hub looks for a new commit on `main`, installs it and restarts that server. If
+the new version does not start, the previous one is put back and the reason appears in the hub logs;
+that commit is not tried again until the hub restarts. Good to know:
+
+- The server must already be deployed. Its settings, groups and API keys are kept.
+- The first check replaces the deployed files with the repository, so commit any local changes first.
+- A stopped server is not updated until you start it.
+- A commit that changes how the server is launched is refused; upload that version by hand.
 
 ## Volumes
 

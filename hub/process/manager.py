@@ -2,8 +2,7 @@
 
 Responsibilities:
 - Start / stop / restart MCP server subprocesses.
-- Capture stdout (MCP JSON-RPC) and stderr (logs/errors) continuously.
-- Store captured stderr in the DB + fan out to log subscribers.
+- Separate MCP messages from diagnostic output and persist diagnostics.
 - Track process health and auto-restart with exponential backoff.
 - Maintain an in-memory registry of running processes for the MCP proxy layer.
 """
@@ -13,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import traceback
-from collections import defaultdict
+from collections import defaultdict, deque
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
@@ -21,8 +20,9 @@ import structlog
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from hub.config import get_settings
-from hub.models.log_entry import LogLevel, LogStream
+from hub.models.log_entry import LogEntry, LogLevel, LogStream
 from hub.models.server import McpServer, ServerStatus
+from hub.process.remote import RemoteServer
 from hub.process.sandbox import (
     SandboxConfig,
     ServerRuntime,
@@ -47,9 +47,9 @@ class _ServerProcess:
         self.server_name = server_name
         self.config = config
         self.proc: asyncio.subprocess.Process | None = None
-        # Queues for stdout lines (MCP protocol) and stderr lines (logs)
         self.stdout_queue: asyncio.Queue[str] = asyncio.Queue(maxsize=1000)
-        self.stderr_queue: asyncio.Queue[str] = asyncio.Queue(maxsize=1000)
+        self.log_queue: asyncio.Queue[tuple[LogStream, str]] = asyncio.Queue(maxsize=1000)
+        self.stderr_tail: deque[str] = deque(maxlen=50)
         self.request_lock = asyncio.Lock()
         self._tasks: list[asyncio.Task[None]] = []
         self.started_at: datetime | None = None
@@ -83,8 +83,8 @@ class _ServerProcess:
 
         # Kick off background tasks to drain stdout and stderr pipes
         self._tasks = [
-            asyncio.create_task(self._drain_pipe(self.proc.stdout, self.stdout_queue, "stdout")),
-            asyncio.create_task(self._drain_pipe(self.proc.stderr, self.stderr_queue, "stderr")),
+            asyncio.create_task(self._drain_pipe(self.proc.stdout, LogStream.stdout)),
+            asyncio.create_task(self._drain_pipe(self.proc.stderr, LogStream.stderr)),
         ]
         log.info("process_started", pid=self.proc.pid)
 
@@ -106,20 +106,19 @@ class _ServerProcess:
                 self.proc.kill()
             except ProcessLookupError:
                 log.info("process_already_exited_before_kill")
-            await self.proc.wait()
+            await asyncio.wait_for(self.proc.wait(), timeout=timeout)
         finally:
-            for task in self._tasks:
-                task.cancel()
             if self._tasks:
-                await asyncio.gather(*self._tasks, return_exceptions=True)
-            self._tasks.clear()
+                try:
+                    await asyncio.wait_for(asyncio.gather(*self._tasks), timeout=timeout)
+                except TimeoutError:
+                    log.warning("stdio_drain_timeout")
             log.info("process_stopped", exit_code=self.proc.returncode)
 
     async def _drain_pipe(
         self,
         pipe: asyncio.StreamReader | None,
-        queue: asyncio.Queue[str],
-        stream_name: str,
+        stream: LogStream,
     ) -> None:
         if pipe is None:
             return
@@ -128,27 +127,41 @@ class _ServerProcess:
                 line_bytes = await pipe.readline()
                 if not line_bytes:
                     break
-                line = line_bytes.decode(errors="replace").rstrip()
-                if line:
+                line = line_bytes.decode(errors="replace").rstrip("\r\n")
+                if stream is LogStream.stdout and self._is_rpc_message(line):
                     try:
-                        queue.put_nowait(line)
+                        self.stdout_queue.put_nowait(line)
                     except asyncio.QueueFull:
-                        # Drop oldest item and insert new one to avoid blocking
-                        try:
-                            queue.get_nowait()
-                        except asyncio.QueueEmpty:
-                            pass
-                        queue.put_nowait(line)
-        except asyncio.CancelledError:
-            pass
+                        logger.warning("rpc_stdout_queue_full", server_name=self.server_name)
+                        self.stdout_queue.get_nowait()
+                        self.stdout_queue.put_nowait(line)
+                    continue
+                if stream is LogStream.stderr:
+                    self.stderr_tail.append(line)
+                await self.log_queue.put((stream, line))
         except Exception as exc:
             logger.error(
                 "pipe_drain_error",
                 server_name=self.server_name,
-                stream=stream_name,
+                stream=stream.value,
                 error=str(exc),
                 traceback=traceback.format_exc(),
             )
+
+    @staticmethod
+    def _is_rpc_message(line: str) -> bool:
+        try:
+            message = json.loads(line)
+        except json.JSONDecodeError:
+            return False
+        return isinstance(message, dict) and message.get("jsonrpc") == "2.0" and (
+            isinstance(message.get("method"), str)
+            or ("id" in message and ("result" in message or "error" in message))
+        )
+
+    @property
+    def pipes_drained(self) -> bool:
+        return all(task.done() for task in self._tasks)
 
 
 class ProcessManager:
@@ -160,6 +173,7 @@ class ProcessManager:
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
         self._session_factory = session_factory
         self._processes: dict[str, _ServerProcess] = {}
+        self.remote_servers: dict[str, RemoteServer] = {}
         self._health_tasks: dict[str, asyncio.Task[None]] = {}
         self._log_tasks: dict[str, asyncio.Task[None]] = {}
         self._settings = get_settings()
@@ -205,6 +219,8 @@ class ProcessManager:
             await self._start_server_unlocked(server_name)
 
     async def _start_server_unlocked(self, server_name: str) -> None:
+        if server_name in self.remote_servers:
+            return
         if server_name in self._processes and self._processes[server_name].is_running:
             logger.warning("start_server_already_running", server_name=server_name)
             return
@@ -214,6 +230,10 @@ class ProcessManager:
             raise ValueError(f"Server '{server_name}' not found in database")
 
         await self._update_status(server_name, ServerStatus.starting, pid=None, last_error=None)
+
+        if server.source_type == "proxy":
+            await self._start_remote_server(server)
+            return
 
         config = self._make_sandbox_config(server)
 
@@ -274,6 +294,7 @@ class ProcessManager:
             raise
 
         self._processes[server_name] = sp
+        self._log_tasks[server_name] = asyncio.create_task(self._capture_logs(server_name, sp))
         await self._update_status(server_name, ServerStatus.running, pid=sp.pid)
 
         try:
@@ -296,10 +317,26 @@ class ProcessManager:
             )
 
         # Start background tasks: log capture, health monitoring
-        self._log_tasks[server_name] = asyncio.create_task(self._capture_logs(server_name, sp))
         self._health_tasks[server_name] = asyncio.create_task(self._health_monitor(server_name, sp))
 
         logger.info("server_started", server_name=server_name, pid=sp.pid)
+
+    async def _start_remote_server(self, server: McpServer) -> None:
+        remote: RemoteServer | None = None
+        try:
+            remote = RemoteServer(server)
+            tools = await remote.discover_tools()
+        except Exception:
+            details = traceback.format_exc()
+            if remote:
+                details = remote.redact(details)
+            logger.error("remote_discovery_failed", server_name=server.name, traceback=details)
+            await self._update_status(server.name, ServerStatus.error, last_error=details)
+            raise RuntimeError(f"Remote MCP tool discovery failed:\n{details}") from None
+
+        await self._update_status(server.name, ServerStatus.running, pid=None)
+        self._get_mcp_router().register_tools(server.name, tools)
+        self.remote_servers[server.name] = remote
 
     async def stop_server(self, server_name: str) -> None:
         """Stop a running MCP server."""
@@ -307,17 +344,20 @@ class ProcessManager:
             await self._stop_server_unlocked(server_name)
 
     async def _stop_server_unlocked(self, server_name: str) -> None:
+        if self.remote_servers.pop(server_name, None) is not None:
+            self._get_mcp_router().unregister_server(server_name)
+            await self._update_status(server_name, ServerStatus.stopped, pid=None)
+            return
         sp = self._processes.get(server_name)
         if sp is None:
             return
 
-        # Cancel monitoring tasks first
-        for task_dict in (self._health_tasks, self._log_tasks):
-            task = task_dict.pop(server_name, None)
-            if task:
-                task.cancel()
+        health_task = self._health_tasks.pop(server_name, None)
+        if health_task:
+            health_task.cancel()
 
         await sp.stop()
+        await self._finish_log_capture(server_name)
         del self._processes[server_name]
         self._get_mcp_router().unregister_server(server_name)
         await self._update_status(server_name, ServerStatus.stopped, pid=None)
@@ -338,14 +378,15 @@ class ProcessManager:
             except Exception as exc:
                 logger.error("stop_server_error", server_name=name, error=str(exc))
 
-        names = list(self._processes.keys())
+        names = [*self._processes, *self.remote_servers]
         await asyncio.gather(*[_stop_with_error_logging(name) for name in names])
 
     def get_process(self, server_name: str) -> _ServerProcess | None:
         return self._processes.get(server_name)
 
     def list_running(self) -> list[str]:
-        return [name for name, sp in self._processes.items() if sp.is_running]
+        local = [name for name, sp in self._processes.items() if sp.is_running]
+        return [*local, *self.remote_servers]
 
     # ------------------------------------------------------------------ #
     # MCP stdio bridge — send a JSON-RPC message to the server             #
@@ -357,6 +398,9 @@ class ProcessManager:
         Returns the raw JSON-RPC response string, or None on timeout/error.
         Raises RuntimeError with the full stderr traceback if the process died.
         """
+        remote = self.remote_servers.get(server_name)
+        if remote is not None:
+            return await remote.call(message)
         sp = self._processes.get(server_name)
         if sp is None or not sp.is_running:
             raise RuntimeError(f"Server '{server_name}' is not running")
@@ -391,7 +435,8 @@ class ProcessManager:
                             raw=response,
                         )
                         continue
-                    if parsed.get("id") == expected_id:
+                    is_response = "result" in parsed or "error" in parsed
+                    if parsed.get("id") == expected_id and is_response:
                         return response
                     logger.warning(
                         "discarding_unmatched_jsonrpc_response",
@@ -423,64 +468,55 @@ class ProcessManager:
     # ------------------------------------------------------------------ #
 
     async def _capture_logs(self, server_name: str, sp: _ServerProcess) -> None:
-        """Continuously drain the stderr queue and persist entries to DB + fan out."""
+        """Persist diagnostics in batches while the pipes are open and through EOF."""
         from hub.api.logs import publish_log_entry
-        from hub.models.log_entry import LogEntry
 
-        stderr_buffer: list[str] = []
+        loop = asyncio.get_running_loop()
+        while not sp.pipes_drained or not sp.log_queue.empty():
+            lines: dict[LogStream, list[str]] = defaultdict(list)
+            deadline = loop.time() + 0.25
+            for _ in range(50):
+                try:
+                    if sp.log_queue.empty():
+                        if sp.pipes_drained or loop.time() >= deadline:
+                            break
+                        async with asyncio.timeout_at(deadline):
+                            stream, line = await sp.log_queue.get()
+                    else:
+                        stream, line = sp.log_queue.get_nowait()
+                except TimeoutError:
+                    break
+                lines[stream].append(line)
 
-        async def _flush_buffer() -> None:
-            """Persist buffered stderr lines as a single traceback log entry."""
-            if not stderr_buffer:
-                return
-            raw = "\n".join(stderr_buffer)
-            level = LogLevel.error.value if any(
-                kw in raw for kw in ("Error", "Exception", "Traceback", "CRITICAL")
-            ) else LogLevel.info.value
-            message = stderr_buffer[0] if stderr_buffer else ""
+            if not lines:
+                continue
+            entries = []
+            for stream, stream_lines in lines.items():
+                raw = "\n".join(stream_lines)
+                failed = stream is LogStream.stderr and any(
+                    term in raw for term in ("Error", "Exception", "Traceback", "CRITICAL")
+                )
+                entries.append(LogEntry(
+                    server_name=server_name,
+                    stream=stream.value,
+                    level=LogLevel.error.value if failed else LogLevel.info.value,
+                    message=stream_lines[0],
+                    raw=raw,
+                ))
 
             async with self._session_factory() as db:
-                entry = LogEntry(
-                    server_name=server_name,
-                    stream=LogStream.stderr.value,
-                    level=level,
-                    message=message,
-                    raw=raw,
-                )
-                db.add(entry)
+                db.add_all(entries)
                 await db.commit()
-                await db.refresh(entry)
+            for entry in entries:
+                publish_log_entry(entry)
 
-            publish_log_entry(entry)
-            stderr_buffer.clear()
-
-        try:
-            while True:
-                try:
-                    line = await asyncio.wait_for(sp.stderr_queue.get(), timeout=1.0)
-                    stderr_buffer.append(line)
-                    # Flush on traceback end markers
-                    if any(
-                        line.startswith(kw) for kw in
-                        ("Traceback", "Error:", "Exception:", "KeyboardInterrupt")
-                    ):
-                        # Collect the rest of the traceback (up to 100 more lines)
-                        for _ in range(100):
-                            try:
-                                next_line = await asyncio.wait_for(
-                                    sp.stderr_queue.get(), timeout=0.1
-                                )
-                                stderr_buffer.append(next_line)
-                            except TimeoutError:
-                                break
-                        await _flush_buffer()
-                    elif len(stderr_buffer) >= 50:
-                        await _flush_buffer()
-                except TimeoutError:
-                    if stderr_buffer:
-                        await _flush_buffer()
-        except asyncio.CancelledError:
-            await _flush_buffer()
+    async def _finish_log_capture(self, server_name: str) -> None:
+        task = self._log_tasks.pop(server_name, None)
+        if task is not None:
+            try:
+                await task
+            except Exception:
+                logger.exception("diagnostic_log_capture_failed", server_name=server_name)
 
     async def _health_monitor(self, server_name: str, sp: _ServerProcess) -> None:
         """Monitor process liveness and auto-restart with exponential backoff."""
@@ -494,13 +530,7 @@ class ProcessManager:
 
                 if not sp.is_running:
                     exit_code = sp.proc.returncode if sp.proc else None
-                    # Collect any remaining stderr for the error report
-                    stderr_lines: list[str] = []
-                    while not sp.stderr_queue.empty():
-                        try:
-                            stderr_lines.append(sp.stderr_queue.get_nowait())
-                        except asyncio.QueueEmpty:
-                            break
+                    stderr_lines = list(sp.stderr_tail)
                     last_error = (
                         f"Process exited with code {exit_code}\n" + "\n".join(stderr_lines)
                     )
@@ -564,10 +594,8 @@ class ProcessManager:
         """Remove stale bookkeeping before auto-restarting a dead child process."""
         if self._processes.get(server_name) is not sp:
             return
-        log_task = self._log_tasks.pop(server_name, None)
-        if log_task is not None:
-            log_task.cancel()
-            await asyncio.gather(log_task, return_exceptions=True)
+        await sp.stop()
+        await self._finish_log_capture(server_name)
         self._processes.pop(server_name, None)
         self._get_mcp_router().unregister_server(server_name)
 

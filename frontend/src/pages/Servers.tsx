@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { configApi, groupsApi, logsApi, serversApi, type Group, type McpTool, type Server } from '@/lib/api'
 import { Card } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { StatusBadge } from '@/components/ui/badge'
 import {
   Play, Square, RotateCcw, ChevronDown, ChevronUp, AlertTriangle,
@@ -99,7 +100,7 @@ export default function Servers() {
       {servers.length === 0 ? (
         <Card>
           <p className="text-sm text-zinc-500 text-center py-8">
-            No servers registered. Upload a ZIP package to deploy one.
+            No servers registered. Use the New tab to add one.
           </p>
         </Card>
       ) : (
@@ -227,9 +228,14 @@ function ExpandedServerCard({
 
   return (
     <div className="px-5 pb-5 border-t border-zinc-200 dark:border-zinc-800 space-y-3 text-sm pt-4">
-      <Detail label="Entrypoint" value={server.entrypoint_module} />
+      {server.source_type === 'proxy' ? (
+        <>
+          <Detail label="Upstream transport" value={server.upstream_transport === 'sse' ? 'Legacy HTTP + SSE' : 'Streamable HTTP'} />
+          <Detail label="Tool calls per minute" value={server.rate_limit_rpm ? String(server.rate_limit_rpm) : 'Unlimited'} />
+        </>
+      ) : <Detail label="Entrypoint" value={server.entrypoint_module} />}
       <Detail label="Auto-start" value={server.auto_start ? 'Yes' : 'No'} />
-      <Detail label="Restart on error" value={server.restart_on_error ? 'Yes' : 'No'} />
+      {server.source_type !== 'proxy' && <Detail label="Restart on error" value={server.restart_on_error ? 'Yes' : 'No'} />}
       <Detail label="Restart count" value={String(server.restart_count)} />
       {totalCalls !== null && (
         <Detail label="Total MCP calls" value={String(totalCalls)} />
@@ -375,6 +381,11 @@ function ServerSettingsDialog({
   const [description, setDescription] = useState(server.description)
   const [autoStart, setAutoStart] = useState(server.auto_start)
   const [restartOnError, setRestartOnError] = useState(server.restart_on_error)
+  const isProxy = server.source_type === 'proxy'
+  const [rateLimit, setRateLimit] = useState(String(server.rate_limit_rpm))
+  const [requireApiKey, setRequireApiKey] = useState(server.require_api_key)
+  const [upstreamToken, setUpstreamToken] = useState('')
+  const [removeUpstreamToken, setRemoveUpstreamToken] = useState(false)
   const [groupIds, setGroupIds] = useState<number[]>(server.group_ids)
   const [rows, setRows] = useState<ParameterRow[]>(() =>
     Object.entries(server.env_vars).map(([key, value], index) => ({
@@ -401,6 +412,12 @@ function ServerSettingsDialog({
   const save = async () => {
     setError(null)
 
+    const rate = Number(rateLimit)
+    if (isProxy && (!rateLimit || !Number.isInteger(rate) || rate < 0 || rate > 100000)) {
+      setError('Enter a call limit between 0 and 100,000.')
+      return
+    }
+
     const envVars: Record<string, string> = {}
     for (const row of rows) {
       const key = row.key.trim()
@@ -419,9 +436,11 @@ function ServerSettingsDialog({
       await serversApi.update(server.name, {
         description,
         auto_start: autoStart,
-        restart_on_error: restartOnError,
         group_ids: groupIds,
-        env_vars: envVars,
+        ...(isProxy ? { rate_limit_rpm: rate, require_api_key: requireApiKey } : { restart_on_error: restartOnError, env_vars: envVars }),
+        ...(isProxy && (upstreamToken || removeUpstreamToken)
+          ? { upstream_token: removeUpstreamToken ? null : upstreamToken }
+          : {}),
       })
       await onSaved()
     } catch (e) {
@@ -448,7 +467,9 @@ function ServerSettingsDialog({
               Configure {server.name}
             </h2>
             <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
-              Runtime parameters are passed as environment variables when the MCP server starts.
+              {isProxy
+                ? 'Manage endpoint access and the upstream call limit.'
+                : 'Runtime parameters are passed as environment variables when the MCP server starts.'}
             </p>
           </div>
           <button
@@ -487,7 +508,27 @@ function ServerSettingsDialog({
             />
           </label>
 
-          <label className="flex items-center justify-between gap-4 rounded-lg border border-zinc-200 dark:border-zinc-800 p-3">
+          {isProxy ? (
+            <div className="grid gap-3 text-sm">
+              <label className="grid gap-1">
+                Tool calls per minute (0 for unlimited)
+                <Input type="number" min={0} max={100000} value={rateLimit} onChange={(event) => setRateLimit(event.target.value)} />
+              </label>
+              <label className="grid gap-1">
+                Replacement upstream bearer token
+                <Input type="password" autoComplete="new-password" value={upstreamToken} disabled={removeUpstreamToken} onChange={(event) => setUpstreamToken(event.target.value)} />
+              </label>
+              <label className="flex items-center gap-2">
+                <input type="checkbox" checked={requireApiKey} onChange={(event) => setRequireApiKey(event.target.checked)} />
+                Require a hub API key
+              </label>
+              <label className="flex items-center gap-2">
+                <input type="checkbox" checked={removeUpstreamToken} onChange={(event) => setRemoveUpstreamToken(event.target.checked)} />
+                Remove upstream bearer token
+              </label>
+              {server.status === 'running' && <p className="text-xs text-zinc-500">Restart the proxy after changing its token.</p>}
+            </div>
+          ) : <label className="flex items-center justify-between gap-4 rounded-lg border border-zinc-200 dark:border-zinc-800 p-3">
             <span>
               <span className="block text-sm font-medium text-zinc-800 dark:text-zinc-200">Restart on error</span>
               <span className="block text-xs text-zinc-500 dark:text-zinc-400">
@@ -501,7 +542,7 @@ function ServerSettingsDialog({
               aria-label="Enable restart on error"
               className="h-4 w-4 rounded border-zinc-300 text-blue-600 focus:ring-blue-500"
             />
-          </label>
+          </label>}
 
           <div className="space-y-1.5">
             <span className="text-sm font-medium text-zinc-800 dark:text-zinc-200">Groups</span>
@@ -540,7 +581,7 @@ function ServerSettingsDialog({
             )}
           </div>
 
-          <div className="space-y-3">
+          {!isProxy && <div className="space-y-3">
             <div className="flex items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-medium text-zinc-800 dark:text-zinc-200">Runtime Parameters</h3>
@@ -588,9 +629,9 @@ function ServerSettingsDialog({
                 ))}
               </div>
             )}
-          </div>
+          </div>}
 
-          {server.status === 'running' && (
+          {!isProxy && server.status === 'running' && (
             <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
               This server is currently running. Restart it after saving for parameter changes to take effect.
             </div>
