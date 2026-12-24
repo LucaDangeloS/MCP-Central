@@ -6,7 +6,9 @@ export function cn(...inputs: ClassValue[]) {
 }
 
 export function formatDate(iso: string): string {
-  return new Date(iso).toLocaleString()
+  // The API sends UTC times, some of them without a time zone.
+  const hasZone = /(Z|[+-]\d{2}:\d{2})$/.test(iso)
+  return new Date(hasZone ? iso : `${iso}Z`).toLocaleString()
 }
 
 export function formatUptime(startedAt: string): string {

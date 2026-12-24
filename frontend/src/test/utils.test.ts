@@ -22,4 +22,9 @@ describe('formatDate', () => {
     expect(typeof result).toBe('string')
     expect(result.length).toBeGreaterThan(0)
   })
+
+  it('reads times without a zone as UTC', () => {
+    expect(formatDate('2026-12-24T01:22:43')).toBe(formatDate('2026-12-24T01:22:43Z'))
+    expect(formatDate('2026-12-24T03:22:43+02:00')).toBe(formatDate('2026-12-24T01:22:43Z'))
+  })
 })
