@@ -1,18 +1,56 @@
-import { useState } from 'react'
-import { useNavigate } from 'react-router-dom'
-import { authApi } from '@/lib/api'
+import { useEffect, useRef, useState } from 'react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
+import { authApi, type LoginOptions } from '@/lib/api'
 import { useAuthStore } from '@/store/auth'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { Plug } from 'lucide-react'
 
+const SSO_ERRORS: Record<string, string> = {
+  denied: 'The sign-in was cancelled or refused by the provider.',
+  expired: 'The sign-in took too long or was started in another browser. Try again.',
+  failed: "The provider's answer could not be verified. An admin can find the reason in the logs.",
+  not_allowed: 'Your account has no access to MCP Central. Ask an admin to give you access.',
+  unavailable: 'Single sign-on is not available right now. An admin can find the reason in the logs.',
+}
+
 export default function Login() {
+  const [params] = useSearchParams()
+  const returning = params.get('sso') === 'done'
+  const ssoError = params.get('sso_error')
+  const [options, setOptions] = useState<LoginOptions | null>(null)
+  const collected = useRef(false)
   const [username, setUsername] = useState('admin')
   const [password, setPassword] = useState('')
-  const [error, setError] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(
+    ssoError ? (SSO_ERRORS[ssoError] ?? 'Single sign-on failed. Try again.') : null,
+  )
   const [loading, setLoading] = useState(false)
   const login = useAuthStore((s) => s.login)
   const navigate = useNavigate()
+
+  useEffect(() => {
+    authApi
+      .options()
+      .then((response) => setOptions(response.data))
+      .catch(() => setOptions({ password_login: true, sso_name: null, problem: null }))
+  }, [])
+
+  useEffect(() => {
+    // The session can only be collected once, also when React runs effects twice in development
+    if (!returning || collected.current) return
+    collected.current = true
+    authApi
+      .ssoSession()
+      .then((token) => {
+        login(token)
+        navigate('/', { replace: true })
+      })
+      .catch((e) => {
+        setError(e instanceof Error ? e.message : 'Single sign-on failed. Try again.')
+        navigate('/login', { replace: true })
+      })
+  }, [returning, login, navigate])
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -69,10 +107,33 @@ export default function Login() {
           </p>
         </div>
 
-        <form
-          onSubmit={handleSubmit}
-          className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-6 space-y-4 shadow-sm dark:shadow-none"
-        >
+        <div className="rounded-xl border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 p-6 space-y-4 shadow-sm dark:shadow-none">
+          {(!options || returning) && <p role="status" className="text-sm text-zinc-500">Signing in...</p>}
+          {error && (
+            <p
+              role="alert"
+              className="text-sm text-red-700 dark:text-red-400 bg-red-50 dark:bg-red-950/40 px-3 py-2 rounded-md border border-red-200 dark:border-red-800"
+            >
+              {error}
+            </p>
+          )}
+          {options?.problem && (
+            <p role="alert" className="text-sm text-amber-700 dark:text-amber-300">{options.problem}</p>
+          )}
+          {options?.sso_name && !returning && (
+            <Button
+              type="button"
+              className="w-full"
+              onClick={() => window.location.assign(authApi.ssoLoginUrl)}
+            >
+              Sign in with {options.sso_name}
+            </Button>
+          )}
+          {options?.sso_name && options.password_login && !returning && (
+            <p className="text-center text-xs text-zinc-500 dark:text-zinc-400">or use the admin password</p>
+          )}
+
+        {options?.password_login && !returning && <form onSubmit={handleSubmit} className="space-y-4">
           <div className="space-y-1.5">
             <label htmlFor="username" className="text-sm text-zinc-700 dark:text-zinc-300 font-medium">
               Username
@@ -100,19 +161,16 @@ export default function Login() {
             />
           </div>
 
-          {error && (
-            <p
-              role="alert"
-              className="text-sm text-red-700 dark:text-red-400 bg-red-50 dark:bg-red-950/40 px-3 py-2 rounded-md border border-red-200 dark:border-red-800"
-            >
-              {error}
-            </p>
-          )}
-
-          <Button type="submit" loading={loading} className="w-full">
+          <Button
+            type="submit"
+            variant={options.sso_name ? 'secondary' : 'primary'}
+            loading={loading}
+            className="w-full"
+          >
             Sign in
           </Button>
-        </form>
+        </form>}
+        </div>
         </div>
       </div>
     </div>

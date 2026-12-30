@@ -31,6 +31,10 @@ def encrypt_upstream_token(token: str) -> str:
     return _token_cipher().encrypt(token.encode()).decode()
 
 
+def decrypt_upstream_token(token: str) -> str:
+    return _token_cipher().decrypt(token.encode()).decode()
+
+
 def _make_sse_client(
     headers: dict[str, str] | None = None,
     timeout: Timeout | None = None,
@@ -48,7 +52,7 @@ class RemoteServer:
         self.url = server.upstream_url
         self.transport = server.upstream_transport
         self.token = (
-            _token_cipher().decrypt(server.upstream_token.encode()).decode()
+            decrypt_upstream_token(server.upstream_token)
             if server.upstream_token
             else ""
         )

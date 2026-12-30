@@ -13,7 +13,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from hub.api import auth, config, groups, keys, logs, servers, stats, upload
+from hub.api import auth, config, groups, keys, logs, servers, sso, stats, upload
+from hub.api import git_sync as git_sync_api
+from hub.auth.sso import load_sso_config, sso_problem
 from hub.config import get_settings
 from hub.database import AsyncSessionLocal, init_db
 from hub.git_sync import GitSync
@@ -52,10 +54,9 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     _process_manager = ProcessManager(AsyncSessionLocal)
     git_sync = GitSync(settings, _process_manager, AsyncSessionLocal)
     await git_sync.prepare()
+    app.state.git_sync = git_sync
     await _process_manager.start_all_auto_start()
-    git_sync_task = (
-        asyncio.create_task(git_sync.run()) if settings.git_sync_servers_list else None
-    )
+    git_sync_task = asyncio.create_task(git_sync.run())
 
     logger.info(
         "hub_started",
@@ -72,14 +73,19 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         ),
     )
 
+    async with AsyncSessionLocal() as db:
+        problem = await sso_problem(db, await load_sso_config(db))
+    if problem:
+        logger.error("sso_not_ready", problem=problem)
+        await logs.write_hub_log("error", problem)
+
     yield
 
     logger.info("hub_stopping")
     await logs.write_hub_log("info", "hub_stopping")
-    if git_sync_task:
-        git_sync_task.cancel()
-        with suppress(asyncio.CancelledError):
-            await git_sync_task
+    git_sync_task.cancel()
+    with suppress(asyncio.CancelledError):
+        await git_sync_task
     if _process_manager:
         await _process_manager.stop_all()
 
@@ -148,7 +154,9 @@ def create_app() -> FastAPI:
     prefix = "/api/v1"
     app.include_router(stats.router, prefix=prefix)
     app.include_router(config.router, prefix=prefix)
+    app.include_router(git_sync_api.router, prefix=prefix)
     app.include_router(auth.router, prefix=prefix)
+    app.include_router(sso.router, prefix=prefix)
     app.include_router(servers.router, prefix=prefix)
     app.include_router(groups.router, prefix=prefix)
     app.include_router(keys.router, prefix=prefix)

@@ -7,17 +7,18 @@ from typing import Annotated, Any
 from fastapi import APIRouter, Depends, Request
 
 from hub.api.responses import ok
-from hub.auth.admin import get_current_admin
+from hub.auth.access import Access
+from hub.auth.admin import get_access
 from hub.config import get_settings
 
 router = APIRouter(prefix="/config", tags=["config"])
 
-AdminDep = Annotated[str, Depends(get_current_admin)]
+AccessDep = Annotated[Access, Depends(get_access)]
 
 
 @router.get("", summary="Runtime UI configuration")
 async def get_runtime_config(
-    _admin: AdminDep,
+    _access: AccessDep,
     request: Request,
 ) -> dict[str, Any]:
     settings = get_settings()

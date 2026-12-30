@@ -1,19 +1,21 @@
 import { NavLink, Outlet } from 'react-router-dom'
 import { cn } from '@/lib/utils'
 import {
-  LayoutDashboard, Server, Layers, Key, FileText, Upload, Plug, LogOut, Moon, Sun, Menu, X
+  LayoutDashboard, Server, Layers, Key, FileText, Upload, Plug, LogOut, Moon, Settings, Sun, Menu, X, type LucideIcon
 } from 'lucide-react'
 import { useState, useEffect } from 'react'
 import { useAuthStore } from '@/store/auth'
+import type { Role } from '@/lib/api'
 
-const navItems = [
+const navItems: { to: string; icon: LucideIcon; label: string; roles?: Role[] }[] = [
   { to: '/', icon: LayoutDashboard, label: 'Dashboard' },
   { to: '/servers', icon: Server, label: 'Servers' },
   { to: '/groups', icon: Layers, label: 'Groups' },
-  { to: '/keys', icon: Key, label: 'API Keys' },
+  { to: '/keys', icon: Key, label: 'API Keys', roles: ['admin', 'user'] },
   { to: '/logs', icon: FileText, label: 'Logs' },
-  { to: '/upload', icon: Upload, label: 'New' },
+  { to: '/upload', icon: Upload, label: 'New', roles: ['admin'] },
   { to: '/endpoints', icon: Plug, label: 'Endpoints' },
+  { to: '/settings', icon: Settings, label: 'Settings', roles: ['admin'] },
 ]
 
 export function Layout() {
@@ -25,6 +27,8 @@ export function Layout() {
   })
 
   const logout = useAuthStore((s) => s.logout)
+  const me = useAuthStore((s) => s.me)
+  const visibleItems = navItems.filter(({ roles }) => !roles || (me && roles.includes(me.role)))
 
   useEffect(() => {
     if (dark) {
@@ -78,7 +82,7 @@ export function Layout() {
 
         {/* Nav */}
         <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-0.5" aria-label="Main navigation">
-          {navItems.map(({ to, icon: Icon, label }) => (
+          {visibleItems.map(({ to, icon: Icon, label }) => (
             <NavLink
               key={to}
               to={to}
@@ -102,6 +106,11 @@ export function Layout() {
 
         {/* Footer */}
         <div className="px-3 py-3 border-t border-zinc-200 dark:border-zinc-800 space-y-1">
+          {me && (
+            <p className="truncate px-3 py-1 text-xs text-zinc-500 dark:text-zinc-400" title={me.username}>
+              {me.username} · {me.role}
+            </p>
+          )}
           <button
             onClick={toggleDark}
             aria-label="Toggle dark mode"

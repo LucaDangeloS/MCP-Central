@@ -27,6 +27,13 @@ services:
       ADMIN_USERNAME: "${ADMIN_USERNAME:-admin}"
       ADMIN_PASSWORD: "${ADMIN_PASSWORD:?ADMIN_PASSWORD must be set in .env}"
 
+      # ---- Single sign-on ----
+      SSO_ONLY: "${SSO_ONLY:-false}"
+      SSO_ISSUER_URL: "${SSO_ISSUER_URL:-}"
+      SSO_CLIENT_ID: "${SSO_CLIENT_ID:-}"
+      SSO_CLIENT_SECRET: "${SSO_CLIENT_SECRET:-}"
+      SSO_ADMIN_GROUPS: "${SSO_ADMIN_GROUPS:-}"
+
       # ---- Paths ----
       DATA_DIR: /app/data
       SERVERS_DIR: /app/servers
@@ -42,14 +49,6 @@ services:
       SERVER_RESTART_MAX_RETRIES: "${SERVER_RESTART_MAX_RETRIES:-5}"
       SERVER_RESTART_BACKOFF_SECONDS: "${SERVER_RESTART_BACKOFF_SECONDS:-5}"
       SERVER_HEALTH_CHECK_INTERVAL: "${SERVER_HEALTH_CHECK_INTERVAL:-30}"
-
-      # ---- Updates from Git ----
-      GIT_SYNC_SERVERS: "${GIT_SYNC_SERVERS:-}"
-      GIT_SYNC_URL: "${GIT_SYNC_URL:-}"
-      GIT_SYNC_OWNER: "${GIT_SYNC_OWNER:-}"
-      GIT_SYNC_BRANCH: "${GIT_SYNC_BRANCH:-main}"
-      GIT_SYNC_TOKEN: "${GIT_SYNC_TOKEN:-}"
-      GIT_SYNC_INTERVAL_SECONDS: "${GIT_SYNC_INTERVAL_SECONDS:-300}"
 
     # Drop all capabilities — we don't need any
     cap_drop:

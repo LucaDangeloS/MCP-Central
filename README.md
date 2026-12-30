@@ -5,6 +5,7 @@ MCP Central is a self-hosted hub for deploying, managing, and proxying MCP serve
 ## Features
 
 - FastAPI backend with JWT admin login and API key authentication.
+- Single sign-on through OpenID Connect (such as Authentik), with roles limited to chosen groups and servers.
 - React/Vite admin UI for dashboard, servers, groups, API keys, logs, uploads, and endpoints.
 - ZIP-based MCP server deployment using a `manifest.json` package format.
 - Single-file Python MCP server creation from the browser.
@@ -82,6 +83,9 @@ Configuration is controlled through `.env`; there is only one `docker-compose.ym
 | `SECRET_KEY` | required | Secret used to sign admin JWT tokens. |
 | `ADMIN_USERNAME` | `admin` | Admin login username. |
 | `ADMIN_PASSWORD` | required | Admin login password. |
+| `SSO_ONLY` | `false` | Turns off the admin password; single sign-on is the only way in. |
+| `SSO_ISSUER_URL`, `SSO_CLIENT_ID`, `SSO_CLIENT_SECRET` | Settings page | Single sign-on connection. Take precedence over the Settings page. |
+| `SSO_ADMIN_GROUPS` | empty | Comma-separated provider groups whose members are always admins. |
 | `HUB_PORT` | `8000` | Host port mapped to the hub container's internal port `8000`. |
 | `SERVICE_URL` | request URL | Canonical externally reachable URL used in generated endpoints and examples. |
 | `DEBUG` | `false` | Enables debug logging. |
@@ -100,21 +104,28 @@ Configuration is controlled through `.env`; there is only one `docker-compose.ym
 
 The Compose service is named `hub`, the container is named `mcp-central`, and the container always listens internally on port `8000`.
 
+## Single Sign-On
+
+Connect an OpenID Connect provider on the **Settings** page, choose who may sign in and what they can
+see or edit, and optionally turn off the admin password with `SSO_ONLY=true`. See
+[docs/single-sign-on.md](docs/single-sign-on.md) for the Authentik setup, the roles and recovery.
+
 ## Updating Servers From Git
 
-MCP Central can keep servers up to date with their Forgejo repositories. List them in `.env`; each
-server follows the repository of the same name:
+MCP Central can keep servers up to date with their Forgejo repositories. On the **Settings** page,
+enter the address of your repositories (such as `https://git.example.com/owner`) and a token with
+read-only repository access. The token is stored encrypted. The same page sets how often to check,
+whether new servers are updated by default, and a switch that pauses all updates.
 
-```env
-GIT_SYNC_SERVERS=cars-mcp,vinted-mcp
-GIT_SYNC_URL=https://git.example.com
-GIT_SYNC_OWNER=owner
-GIT_SYNC_TOKEN=token-with-read-only-repository-access
-```
+Then turn on **Update from Git** in a server's own settings. It follows the repository with the same
+name unless you enter a different address there. Uploaded files that include a `.git` folder can fill
+in the address for you. The token is only sent to the host set in Settings, so repositories elsewhere,
+such as on GitHub, must be public. The server's details show the installed commit, the last check and
+any problem.
 
-Every five minutes the hub looks for a new commit on `main`, installs it and restarts that server. If
-the new version does not start, the previous one is put back and the reason appears in the hub logs;
-that commit is not tried again until the hub restarts. Good to know:
+When there is a new commit, the hub installs it and restarts that server. If the new version does
+not start, the previous one is put back; that commit is not tried again until the hub restarts. Good
+to know:
 
 - The server must already be deployed. Its settings, groups and API keys are kept.
 - The first check replaces the deployed files with the repository, so commit any local changes first.

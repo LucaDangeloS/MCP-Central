@@ -13,7 +13,10 @@ persistence, MCP stdio process manager, ZIP deployments, a single-file server ed
 groups, logs, and unified MCP proxy endpoints.
 
 Active implemented user flows:
-- Admin login with JWT authentication.
+- Admin login with JWT authentication, and single sign-on through OpenID Connect
+  (`docs/single-sign-on.md`).
+- Roles: routes are for admins (`get_current_admin`) unless they use `get_access` and apply the scope
+  themselves. List such routes in `OPEN_ROUTES` in `tests/e2e/test_scoped_access.py`.
 - Dashboard, Servers, Groups, API Keys, Logs, Upload/Deploy, and Endpoints pages.
 - ZIP MCP server upload through `POST /api/v1/upload`.
 - Single-file Python MCP server creation through `POST /api/v1/upload/single-file`.

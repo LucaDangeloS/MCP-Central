@@ -7,11 +7,12 @@ from typing import Annotated, Any
 
 import structlog
 from fastapi import APIRouter, Depends
-from sqlalchemy import func, select
+from sqlalchemy import func, select, true
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from hub.api.responses import ok
-from hub.auth.admin import get_current_admin
+from hub.auth.access import Access
+from hub.auth.admin import get_access
 from hub.database import get_db
 from hub.models.log_entry import LogEntry, LogLevel
 from hub.models.server import McpServer, ServerStatus
@@ -21,19 +22,24 @@ logger = structlog.get_logger(__name__)
 
 router = APIRouter(prefix="/stats", tags=["stats"])
 
-AdminDep = Annotated[str, Depends(get_current_admin)]
+AccessDep = Annotated[Access, Depends(get_access)]
 DbDep = Annotated[AsyncSession, Depends(get_db)]
 
 
 @router.get("", summary="Dashboard statistics overview")
 async def get_stats(
-    _admin: AdminDep,
+    access: AccessDep,
     db: DbDep,
 ) -> dict[str, Any]:
+    # Hub logs and counts of deleted servers are only for admins
+    visible_names = select(McpServer.name).where(access.visible_servers())
+    log_scope = true() if access.is_admin else LogEntry.server_name.in_(visible_names)
+    tool_scope = true() if access.is_admin else ToolCallCount.server_name.in_(visible_names)
+
     # Server counts by status
     status_counts_result = await db.execute(
         select(McpServer.status, func.count().label("count"))
-        
+        .where(access.visible_servers())
         .group_by(McpServer.status)
     )
     status_counts: dict[str, int] = {
@@ -54,6 +60,7 @@ async def get_stats(
         .where(
             LogEntry.level == LogLevel.error.value,
             LogEntry.timestamp >= one_hour_ago,
+            log_scope,
         )
     )
     errors_last_hour = error_count_result.scalar_one()
@@ -62,7 +69,7 @@ async def get_stats(
     since_24h = datetime.now(UTC) - timedelta(hours=24)
     log_activity_result = await db.execute(
         select(LogEntry.server_name, func.count().label("count"))
-        .where(LogEntry.timestamp >= since_24h)
+        .where(LogEntry.timestamp >= since_24h, log_scope)
         .group_by(LogEntry.server_name)
     )
     log_activity = {
@@ -72,6 +79,7 @@ async def get_stats(
 
     tool_call_result = await db.execute(
         select(ToolCallCount.server_name, func.sum(ToolCallCount.call_count).label("count"))
+        .where(tool_scope)
         .group_by(ToolCallCount.server_name)
         .order_by(func.sum(ToolCallCount.call_count).desc())
     )

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import zipfile
@@ -11,13 +12,14 @@ from typing import Any
 
 import httpx
 import pytest
-from pydantic import ValidationError
 from sqlalchemy import select
 
 from hub import git_sync
 from hub.config import Settings
 from hub.git_sync import GitSync
+from hub.models.git_sync import GitSyncSettings, load_git_sync_settings
 from hub.models.server import McpServer
+from hub.process.remote import encrypt_upstream_token
 from tests.conftest import _TestSession
 
 NAME = "demo-mcp"
@@ -68,10 +70,11 @@ class Setup:
         self.settings = Settings(
             data_dir=root / "data",
             servers_dir=root / "servers",
-            git_sync_servers=NAME,
-            git_sync_url="https://git.test",
-            git_sync_owner="me",
-            git_sync_token="read-token",
+        )
+        self.options = GitSyncSettings(
+            repositories_url="https://git.test/me",
+            branch="main",
+            token=encrypt_upstream_token("read-token"),
         )
         self.live = self.settings.servers_dir / NAME
         self.live.mkdir(parents=True)
@@ -101,11 +104,21 @@ class Setup:
 
     def respond(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
+        if request.url.host == "api.github.com":
+            assert request.url.path.startswith("/repos/them/tool/")
+            if request.url.path.endswith("/branches/main"):
+                latest = {"sha": self.commit, "commit": {"message": "On GitHub"}}
+                return httpx.Response(200, json={"commit": latest})
+            return httpx.Response(200, content=self.content)
         if request.url.path == f"/api/v1/repos/me/{NAME}/branches/main":
-            return httpx.Response(200, json={"commit": {"id": self.commit}})
+            latest = {"id": self.commit, "message": "Fix\n\nmore"}
+            return httpx.Response(200, json={"commit": latest})
         if request.url.path == f"/api/v1/repos/me/{NAME}/archive/{self.commit}.zip":
             return httpx.Response(200, content=self.content)
         return httpx.Response(404)
+
+    async def check(self) -> None:
+        await self.sync.check_all(self.options)
 
     def leftovers(self) -> list[str]:
         return [path.name for path in self.settings.servers_dir.iterdir() if path.name != NAME]
@@ -117,6 +130,7 @@ async def add_server(**values: Any) -> None:
             "name": NAME,
             "path": NAME,
             "status": "running",
+            "git_sync": True,
             "env_vars": json.dumps({"OLD": "kept"}),
         }
         db.add(McpServer(**{**defaults, **values}))
@@ -130,8 +144,8 @@ def setup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Setup:
 
 async def test_installs_new_commit_once_and_keeps_settings(setup: Setup) -> None:
     await add_server()
-    await setup.sync.check_all()
-    await setup.sync.check_all()
+    await setup.check()
+    await setup.check()
 
     assert setup.manager.starts == ["good"]
     assert setup.leftovers() == []
@@ -144,7 +158,7 @@ async def test_installs_new_commit_once_and_keeps_settings(setup: Setup) -> None
 
     restarted = setup.new_sync()
     await restarted.prepare()
-    await restarted.check_all()
+    await restarted.check_all(setup.options)
     assert setup.manager.starts == ["good"]
 
 
@@ -152,8 +166,8 @@ async def test_installs_new_commit_once_and_keeps_settings(setup: Setup) -> None
 async def test_failed_start_restores_previous_code(setup: Setup, code: str) -> None:
     await add_server()
     setup.content = archive(code)
-    await setup.sync.check_all()
-    await setup.sync.check_all()
+    await setup.check()
+    await setup.check()
 
     assert setup.manager.starts == [code, "old"]  # not retried
     assert setup.manager.running == "old"
@@ -162,7 +176,7 @@ async def test_failed_start_restores_previous_code(setup: Setup, code: str) -> N
     assert [level for level, _ in setup.logs] == ["error"]
 
     setup.commit, setup.content = "b" * 40, archive()
-    await setup.sync.check_all()
+    await setup.check()
     assert setup.manager.running == "good"
 
 
@@ -179,7 +193,7 @@ async def test_failed_start_restores_previous_code(setup: Setup, code: str) -> N
 async def test_invalid_code_never_stops_the_server(setup: Setup, content: bytes) -> None:
     await add_server()
     setup.content = content
-    await setup.sync.check_all()
+    await setup.check()
 
     assert setup.manager.running == "old"
     assert setup.manager.starts == []
@@ -189,18 +203,18 @@ async def test_invalid_code_never_stops_the_server(setup: Setup, content: bytes)
 
 async def test_stopped_server_is_left_alone(setup: Setup) -> None:
     await add_server(status="stopped")
-    await setup.sync.check_all()
+    await setup.check()
     assert len(setup.requests) == 1
     assert setup.manager.starts == []
 
 
 async def test_unreachable_repository_is_reported_and_retried(setup: Setup) -> None:
     await add_server()
-    setup.settings.git_sync_owner = "nobody"
-    await setup.sync.check_all()
+    setup.options.repositories_url = "https://git.test/nobody"
+    await setup.check()
     assert setup.logs[0][0] == "error"
-    setup.settings.git_sync_owner = "me"
-    await setup.sync.check_all()
+    setup.options.repositories_url = "https://git.test/me"
+    await setup.check()
     assert setup.manager.running == "good"
 
 
@@ -214,6 +228,60 @@ async def test_interrupted_update_is_undone_at_startup(setup: Setup) -> None:
     assert not previous.exists()
 
 
-def test_server_names_cannot_be_paths() -> None:
-    with pytest.raises(ValidationError):
-        Settings(git_sync_servers="../data")
+async def load_server() -> McpServer:
+    async with _TestSession() as db:
+        return (await db.execute(select(McpServer))).scalar_one()
+
+
+async def test_records_status(setup: Setup) -> None:
+    await add_server()
+    await setup.check()
+    server = await load_server()
+    assert (server.git_commit, server.git_commit_message) == (setup.commit, "Fix")
+    assert server.git_checked_at is not None
+    assert server.git_error is None
+
+    setup.commit, setup.content = "b" * 40, archive("bad")
+    await setup.check()
+    await setup.check()
+    server = await load_server()
+    assert (server.git_commit, server.git_latest_commit) == ("a" * 40, "b" * 40)
+    assert server.git_error == "commit bbbbbbb was not installed: install failed"
+
+
+async def test_only_servers_with_updates_on_are_checked(setup: Setup) -> None:
+    await add_server(git_sync=False)
+    await setup.check()
+    assert setup.requests == []
+
+
+async def test_token_is_not_sent_to_other_hosts(setup: Setup) -> None:
+    await add_server(git_url="https://github.com/them/tool")
+    await setup.check()
+    assert setup.manager.running == "good"
+    assert (await load_server()).git_commit_message == "On GitHub"
+    assert len(setup.requests) == 2
+    assert all("Authorization" not in request.headers for request in setup.requests)
+
+
+async def test_run_follows_the_switch_and_wakes_up(setup: Setup) -> None:
+    await add_server()
+    async with _TestSession() as db:
+        options = await load_git_sync_settings(db)
+        options.enabled = False
+        options.repositories_url = "https://git.test/me"
+        await db.commit()
+    task = asyncio.create_task(setup.sync.run())
+    await asyncio.sleep(0.2)
+    assert setup.requests == []
+
+    async with _TestSession() as db:
+        (await load_git_sync_settings(db)).enabled = True
+        await db.commit()
+    setup.sync.wake()
+    for _ in range(50):
+        if setup.manager.running == "good":
+            break
+        await asyncio.sleep(0.05)
+    task.cancel()
+    assert setup.manager.running == "good"

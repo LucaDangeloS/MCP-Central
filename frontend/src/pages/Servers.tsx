@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { configApi, groupsApi, logsApi, serversApi, type Group, type McpTool, type Server } from '@/lib/api'
+import { configApi, gitSyncApi, groupsApi, logsApi, serversApi, type GitSyncSettings, type Group, type McpTool, type Server } from '@/lib/api'
+import { SettingToggle } from '@/components/SettingToggle'
+import { GitDetails, GitSummary } from '@/components/GitStatus'
+import { repositoryUrl } from '@/lib/gitStatus'
 import { Card } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -10,6 +13,7 @@ import {
 } from 'lucide-react'
 import { cn, formatDate } from '@/lib/utils'
 import { useSSE } from '@/hooks/useSSE'
+import { useAuthStore, useIsAdmin } from '@/store/auth'
 
 type ParameterRow = {
   id: string
@@ -18,6 +22,7 @@ type ParameterRow = {
 }
 
 export default function Servers() {
+  const isAdmin = useIsAdmin()
   const [servers, setServers] = useState<Server[]>([])
   const [groups, setGroups] = useState<Group[]>([])
   const [loading, setLoading] = useState(true)
@@ -26,13 +31,16 @@ export default function Servers() {
   const [editingServer, setEditingServer] = useState<Server | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [serviceUrl, setServiceUrl] = useState(window.location.origin)
+  const [gitSync, setGitSync] = useState<GitSyncSettings | null>(null)
 
   const load = async () => {
-    const [serverResp, groupResp, configResp] = await Promise.all([
+    const [serverResp, groupResp, configResp, gitSyncResp] = await Promise.all([
       serversApi.list({ page_size: 200 }),
       groupsApi.list(),
       configApi.get(),
+      useAuthStore.getState().me?.role === 'admin' ? gitSyncApi.get() : null,
     ])
+    setGitSync(gitSyncResp?.data ?? null)
     setServers(serverResp.data)
     setGroups(groupResp.data)
     setServiceUrl(configResp.data.service_url)
@@ -100,7 +108,9 @@ export default function Servers() {
       {servers.length === 0 ? (
         <Card>
           <p className="text-sm text-zinc-500 text-center py-8">
-            No servers registered. Use the New tab to add one.
+            {isAdmin
+              ? 'No servers registered. Use the New tab to add one.'
+              : 'You have no access to any server yet. Ask an admin.'}
           </p>
         </Card>
       ) : (
@@ -133,6 +143,7 @@ export default function Servers() {
                             .join(', ')}
                         </span>
                       )}
+                      {gitSync && <GitSummary server={server} settings={gitSync} />}
                     </div>
                   </div>
                 </div>
@@ -141,52 +152,58 @@ export default function Servers() {
                     <span className="text-xs text-zinc-400 dark:text-zinc-500 hidden sm:block">PID {server.pid}</span>
                   )}
                   {/* Action buttons — stopPropagation so they don't toggle the accordion */}
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    aria-label={`Configure ${server.name}`}
-                    onClick={(e) => { e.stopPropagation(); setEditingServer(server) }}
-                  >
-                    <SlidersHorizontal size={14} aria-hidden="true" />
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    aria-label={`Start ${server.name}`}
-                    onClick={(e) => { e.stopPropagation(); doAction(server.name, 'start') }}
-                    loading={actionLoading === `${server.name}-start`}
-                    disabled={server.status === 'running' || server.status === 'starting'}
-                  >
-                    <Play size={14} aria-hidden="true" />
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    aria-label={`Stop ${server.name}`}
-                    onClick={(e) => { e.stopPropagation(); doAction(server.name, 'stop') }}
-                    loading={actionLoading === `${server.name}-stop`}
-                    disabled={server.status === 'stopped'}
-                  >
-                    <Square size={14} aria-hidden="true" />
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    aria-label={`Restart ${server.name}`}
-                    onClick={(e) => { e.stopPropagation(); doAction(server.name, 'restart') }}
-                    loading={actionLoading === `${server.name}-restart`}
-                  >
-                    <RotateCcw size={14} aria-hidden="true" />
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    aria-label={`Delete ${server.name}`}
-                    onClick={(e) => { e.stopPropagation(); deleteServer(server) }}
-                    loading={actionLoading === `${server.name}-delete`}
-                  >
-                    <Trash2 size={14} aria-hidden="true" />
-                  </Button>
+                  {server.can_edit && (
+                    <>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        aria-label={`Configure ${server.name}`}
+                        onClick={(e) => { e.stopPropagation(); setEditingServer(server) }}
+                      >
+                        <SlidersHorizontal size={14} aria-hidden="true" />
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        aria-label={`Start ${server.name}`}
+                        onClick={(e) => { e.stopPropagation(); doAction(server.name, 'start') }}
+                        loading={actionLoading === `${server.name}-start`}
+                        disabled={server.status === 'running' || server.status === 'starting'}
+                      >
+                        <Play size={14} aria-hidden="true" />
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        aria-label={`Stop ${server.name}`}
+                        onClick={(e) => { e.stopPropagation(); doAction(server.name, 'stop') }}
+                        loading={actionLoading === `${server.name}-stop`}
+                        disabled={server.status === 'stopped'}
+                      >
+                        <Square size={14} aria-hidden="true" />
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        aria-label={`Restart ${server.name}`}
+                        onClick={(e) => { e.stopPropagation(); doAction(server.name, 'restart') }}
+                        loading={actionLoading === `${server.name}-restart`}
+                      >
+                        <RotateCcw size={14} aria-hidden="true" />
+                      </Button>
+                    </>
+                  )}
+                  {isAdmin && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      aria-label={`Delete ${server.name}`}
+                      onClick={(e) => { e.stopPropagation(); deleteServer(server) }}
+                      loading={actionLoading === `${server.name}-delete`}
+                    >
+                      <Trash2 size={14} aria-hidden="true" />
+                    </Button>
+                  )}
                   {/* Chevron — visual indicator only, click handled by the outer button */}
                   <span className="p-1.5 text-zinc-400 dark:text-zinc-500" aria-hidden="true">
                     {expanded === server.id ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
@@ -195,7 +212,7 @@ export default function Servers() {
               </button>
 
               {expanded === server.id && (
-                <ExpandedServerCard server={server} onUpdated={load} />
+                <ExpandedServerCard server={server} gitSync={gitSync} onUpdated={load} />
               )}
             </Card>
           ))}
@@ -205,6 +222,7 @@ export default function Servers() {
       {editingServer && (
         <ServerSettingsDialog
           server={editingServer}
+          gitSettings={gitSync}
           groups={groups}
           onClose={() => setEditingServer(null)}
           onSaved={async () => {
@@ -219,9 +237,11 @@ export default function Servers() {
 
 function ExpandedServerCard({
   server,
+  gitSync,
   onUpdated,
 }: {
   server: Server
+  gitSync: GitSyncSettings | null
   onUpdated: () => void
 }) {
   const [totalCalls, setTotalCalls] = useState<number | null>(null)
@@ -241,6 +261,7 @@ function ExpandedServerCard({
         <Detail label="Total MCP calls" value={String(totalCalls)} />
       )}
       <Detail label="Registered" value={formatDate(server.created_at)} />
+      {gitSync && server.source_type !== 'proxy' && <GitDetails server={server} settings={gitSync} />}
 
       <ServerLiveLogs serverName={server.name} />
 
@@ -369,18 +390,24 @@ function ServerLiveLogs({ serverName }: { serverName: string }) {
 
 function ServerSettingsDialog({
   server,
+  gitSettings,
   groups,
   onClose,
   onSaved,
 }: {
   server: Server
+  gitSettings: GitSyncSettings | null
   groups: Group[]
   onClose: () => void
   onSaved: () => Promise<void>
 }) {
+  const isAdmin = useIsAdmin()
   const [description, setDescription] = useState(server.description)
   const [autoStart, setAutoStart] = useState(server.auto_start)
   const [restartOnError, setRestartOnError] = useState(server.restart_on_error)
+  const [gitSync, setGitSync] = useState(server.git_sync)
+  const [gitUrl, setGitUrl] = useState(server.git_url ?? '')
+  const defaultRepository = gitSettings && repositoryUrl({ ...server, git_url: null }, gitSettings)
   const isProxy = server.source_type === 'proxy'
   const [rateLimit, setRateLimit] = useState(String(server.rate_limit_rpm))
   const [requireApiKey, setRequireApiKey] = useState(server.require_api_key)
@@ -407,6 +434,17 @@ function ServerSettingsDialog({
 
   const removeRow = (id: string) => {
     setRows((current) => current.filter((row) => row.id !== id))
+  }
+
+  const detectRepository = async () => {
+    setError(null)
+    try {
+      const { data } = await serversApi.detectRepository(server.name)
+      if (data.git_url) setGitUrl(data.git_url)
+      else setError('The installed files have no .git folder with a remote. Enter the address instead.')
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Failed to detect the repository')
+    }
   }
 
   const save = async () => {
@@ -436,9 +474,11 @@ function ServerSettingsDialog({
       await serversApi.update(server.name, {
         description,
         auto_start: autoStart,
-        group_ids: groupIds,
-        ...(isProxy ? { rate_limit_rpm: rate, require_api_key: requireApiKey } : { restart_on_error: restartOnError, env_vars: envVars }),
-        ...(isProxy && (upstreamToken || removeUpstreamToken)
+        ...(isProxy ? { rate_limit_rpm: rate } : { restart_on_error: restartOnError }),
+        ...(isAdmin ? { group_ids: groupIds } : {}),
+        ...(isAdmin && isProxy ? { require_api_key: requireApiKey } : {}),
+        ...(isAdmin && !isProxy ? { git_sync: gitSync, git_url: gitUrl, env_vars: envVars } : {}),
+        ...(isAdmin && isProxy && (upstreamToken || removeUpstreamToken)
           ? { upstream_token: removeUpstreamToken ? null : upstreamToken }
           : {}),
       })
@@ -467,7 +507,9 @@ function ServerSettingsDialog({
               Configure {server.name}
             </h2>
             <p className="mt-1 text-sm text-zinc-500 dark:text-zinc-400">
-              {isProxy
+              {!isAdmin
+                ? 'Code, parameters and groups can only be changed by an admin.'
+                : isProxy
                 ? 'Manage endpoint access and the upstream call limit.'
                 : 'Runtime parameters are passed as environment variables when the MCP server starts.'}
             </p>
@@ -514,6 +556,7 @@ function ServerSettingsDialog({
                 Tool calls per minute (0 for unlimited)
                 <Input type="number" min={0} max={100000} value={rateLimit} onChange={(event) => setRateLimit(event.target.value)} />
               </label>
+              {isAdmin && <>
               <label className="grid gap-1">
                 Replacement upstream bearer token
                 <Input type="password" autoComplete="new-password" value={upstreamToken} disabled={removeUpstreamToken} onChange={(event) => setUpstreamToken(event.target.value)} />
@@ -527,6 +570,7 @@ function ServerSettingsDialog({
                 Remove upstream bearer token
               </label>
               {server.status === 'running' && <p className="text-xs text-zinc-500">Restart the proxy after changing its token.</p>}
+              </>}
             </div>
           ) : <label className="flex items-center justify-between gap-4 rounded-lg border border-zinc-200 dark:border-zinc-800 p-3">
             <span>
@@ -544,7 +588,39 @@ function ServerSettingsDialog({
             />
           </label>}
 
-          <div className="space-y-1.5">
+          {isAdmin && !isProxy && (
+            <>
+              <SettingToggle
+                label="Update from Git"
+                description="Install new commits automatically. The first update replaces the code installed now."
+                checked={gitSync}
+                onChange={setGitSync}
+              />
+              <div className="space-y-1.5">
+                <label htmlFor="server-git-url" className="text-sm font-medium text-zinc-800 dark:text-zinc-200">
+                  Repository
+                </label>
+                <div className="flex gap-2">
+                  <Input
+                    id="server-git-url"
+                    value={gitUrl}
+                    placeholder={defaultRepository ?? 'https://git.example.com/owner/repository'}
+                    onChange={(event) => setGitUrl(event.target.value)}
+                  />
+                  <Button type="button" variant="secondary" size="sm" onClick={detectRepository}>
+                    Detect
+                  </Button>
+                </div>
+                <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                  {defaultRepository ? `Leave empty to use ${defaultRepository}. ` : ''}
+                  Detect looks for a .git folder in the installed files. Addresses on a different host than
+                  the one in Settings must be public.
+                </p>
+              </div>
+            </>
+          )}
+
+          {isAdmin && <div className="space-y-1.5">
             <span className="text-sm font-medium text-zinc-800 dark:text-zinc-200">Groups</span>
             <p className="text-xs text-zinc-500 dark:text-zinc-400">
               A server can belong to multiple groups. It is exposed on every selected group's endpoint.
@@ -579,9 +655,9 @@ function ServerSettingsDialog({
                 })}
               </div>
             )}
-          </div>
+          </div>}
 
-          {!isProxy && <div className="space-y-3">
+          {isAdmin && !isProxy && <div className="space-y-3">
             <div className="flex items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-medium text-zinc-800 dark:text-zinc-200">Runtime Parameters</h3>
@@ -631,7 +707,7 @@ function ServerSettingsDialog({
             )}
           </div>}
 
-          {!isProxy && server.status === 'running' && (
+          {isAdmin && !isProxy && server.status === 'running' && (
             <div className="rounded-lg border border-amber-300 bg-amber-50 p-3 text-sm text-amber-800 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
               This server is currently running. Restart it after saving for parameter changes to take effect.
             </div>
@@ -789,7 +865,7 @@ function ServerTools({
                   role="switch"
                   aria-checked={!disabled}
                   aria-label={`${disabled ? 'Enable' : 'Disable'} tool ${tool.name}`}
-                  disabled={toggling}
+                  disabled={toggling || !server.can_edit}
                   onClick={() => toggleTool(tool.name, disabled)}
                   className={cn(
                     'relative shrink-0 mt-0.5 h-5 w-9 rounded-full border-2 transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500',

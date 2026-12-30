@@ -5,30 +5,35 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncGenerator
+from time import monotonic
 from typing import Annotated, Any
 
 import structlog
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from hub.api.responses import paginated
-from hub.auth.admin import get_current_admin, get_current_admin_from_request
+from hub.auth.access import Access
+from hub.auth.admin import get_access, get_token_from_request, resolve_access
 from hub.database import get_db
 from hub.models.log_entry import LogEntry, LogEntryRead, LogStream
+from hub.models.server import McpServer
 
 logger = structlog.get_logger(__name__)
 
 router = APIRouter(prefix="/logs", tags=["logs"])
 
-AdminDep = Annotated[str, Depends(get_current_admin)]
+AccessDep = Annotated[Access, Depends(get_access)]
 DbDep = Annotated[AsyncSession, Depends(get_db)]
 
 # Module-level queue registry: server_name → list of subscriber queues
 # Populated by the process manager when new log lines arrive.
 _log_subscribers: dict[str, list[asyncio.Queue[str]]] = {}
 _ALL_LOGS_KEY = "*"
+# How soon an open stream notices that someone was blocked or lost access
+_ACCESS_CHECK_SECONDS = 60.0
 
 
 def _serialize_log_entry(entry: LogEntry) -> dict[str, Any]:
@@ -84,7 +89,7 @@ async def write_hub_log(level: str, message: str, raw: str | None = None) -> Non
 
 @router.get("", summary="Query recent log entries from DB")
 async def query_logs(
-    _admin: AdminDep,
+    access: AccessDep,
     db: DbDep,
     server_name: str | None = None,
     level: str | None = None,
@@ -95,6 +100,9 @@ async def query_logs(
     from sqlalchemy import func
 
     q = select(LogEntry).order_by(LogEntry.timestamp.desc())
+    if not access.is_admin:
+        visible = select(McpServer.name).where(access.visible_servers())
+        q = q.where(LogEntry.server_name.in_(visible))
     if server_name:
         q = q.where(LogEntry.server_name == server_name)
     if level:
@@ -115,14 +123,33 @@ async def query_logs(
     )
 
 
+async def _visible_server_names(token: str, db: AsyncSession) -> set[str] | None:
+    """Names of the servers whose logs this token may read; None means everything."""
+    access = await resolve_access(token, db)
+    if access.is_admin:
+        return None
+    names = await db.scalars(select(McpServer.name).where(access.visible_servers()))
+    return set(names)
+
+
 @router.get("/stream", summary="SSE stream of live log lines")
 async def stream_logs(
-    _admin: Annotated[str, Depends(get_current_admin_from_request)],
+    token: Annotated[str, Depends(get_token_from_request)],
+    db: DbDep,
     server_name: str | None = None,
 ) -> StreamingResponse:
     """Open an SSE connection to receive live log output, optionally filtered by server."""
+    first_visible = await _visible_server_names(token, db)
+    if server_name and first_visible is not None and server_name not in first_visible:
+        raise HTTPException(status_code=404, detail=f"Server '{server_name}' not found")
+    # The stream outlives this request's work; do not keep a database connection for it.
+    await db.close()
 
     async def _event_gen() -> AsyncGenerator[str, None]:
+        from hub.database import AsyncSessionLocal
+
+        visible = first_visible
+        next_check = monotonic() + _ACCESS_CHECK_SECONDS
         q: asyncio.Queue[str] = asyncio.Queue(maxsize=500)
         subscriber_key = server_name or _ALL_LOGS_KEY
         _log_subscribers.setdefault(subscriber_key, []).append(q)
@@ -130,10 +157,20 @@ async def stream_logs(
             while True:
                 try:
                     payload = await asyncio.wait_for(q.get(), timeout=25.0)
-                    yield f"data: {payload}\n\n"
                 except TimeoutError:
+                    payload = None
+                if monotonic() >= next_check:
+                    try:
+                        async with AsyncSessionLocal() as session:
+                            visible = await _visible_server_names(token, session)
+                    except HTTPException:
+                        return
+                    next_check = monotonic() + _ACCESS_CHECK_SECONDS
+                if payload is None:
                     # Send a keep-alive comment
                     yield ": keep-alive\n\n"
+                elif visible is None or _payload_server(payload) in visible:
+                    yield f"data: {payload}\n\n"
         except asyncio.CancelledError:
             pass
         finally:
@@ -149,3 +186,8 @@ async def stream_logs(
             "X-Accel-Buffering": "no",
         },
     )
+
+
+def _payload_server(payload: str) -> str:
+    data = json.loads(payload)
+    return str(data.get("server_name") or data.get("server"))

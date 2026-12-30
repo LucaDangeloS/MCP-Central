@@ -39,6 +39,13 @@ export interface Server {
   rate_limit_rpm: number
   require_api_key: boolean
   install_on_start: boolean
+  git_sync: boolean
+  git_url: string | null
+  git_commit: string | null
+  git_commit_message: string | null
+  git_latest_commit: string | null
+  git_checked_at: string | null
+  git_error: string | null
   auto_start: boolean
   restart_on_error: boolean
   status: 'stopped' | 'starting' | 'running' | 'error' | 'restarting'
@@ -47,6 +54,7 @@ export interface Server {
   last_error: string | null
   last_error_at: string | null
   group_ids: number[]
+  can_edit: boolean
   created_at: string
   updated_at: string
 }
@@ -69,6 +77,7 @@ export interface Group {
   require_api_key: boolean
   hidden_tools: string[]
   rate_limit_rpm: number
+  can_edit: boolean
   created_at: string
   updated_at: string
 }
@@ -82,6 +91,7 @@ export interface ApiKey {
   server_id: number | null
   created_at: string
   last_used_at: string | null
+  owner_name: string | null
   deleted_at: string | null
 }
 
@@ -117,6 +127,88 @@ export interface Stats {
   }
 }
 
+export interface GitSyncSettings {
+  enabled: boolean
+  enabled_for_new_servers: boolean
+  detect_repository: boolean
+  interval_minutes: number
+  repositories_url: string
+  branch: string
+  token_set: boolean
+}
+
+export type Role = 'admin' | 'user' | 'viewer'
+
+export interface Me {
+  username: string
+  role: Role
+  user_id: number | null
+}
+
+export interface LoginOptions {
+  password_login: boolean
+  sso_name: string | null
+  problem: string | null
+}
+
+export type SsoField = 'enabled' | 'issuer_url' | 'client_id' | 'client_secret'
+
+export interface SsoSettings {
+  enabled: boolean
+  display_name: string
+  issuer_url: string
+  client_id: string
+  client_secret_set: boolean
+  scopes: string
+  groups_claim: string
+  trust_email: boolean
+  redirect_uri: string
+  password_login: boolean
+  admin_groups: string[]
+  locked: SsoField[]
+  problem: string | null
+}
+
+export type SsoSettingsUpdate = Partial<
+  Pick<SsoSettings, 'enabled' | 'display_name' | 'issuer_url' | 'client_id' | 'scopes' | 'groups_claim' | 'trust_email'>
+> & { client_secret?: string }
+
+export interface SsoCheckResult {
+  name: string
+  status: 'ok' | 'warning' | 'error'
+  detail: string
+}
+
+export interface SsoGrant {
+  id: number
+  can_edit: boolean
+}
+
+export interface SsoRuleInput {
+  kind: 'group' | 'email'
+  value: string
+  role: Role
+  everything: 'none' | 'view' | 'edit'
+  groups: SsoGrant[]
+  servers: SsoGrant[]
+}
+
+export interface SsoRule extends SsoRuleInput {
+  id: number
+}
+
+export interface SsoUser {
+  id: number
+  username: string
+  name: string
+  email: string
+  email_verified: boolean
+  groups: string[]
+  role: Role | null
+  blocked: boolean
+  last_login_at: string
+}
+
 export interface RuntimeConfig {
   service_url: string
 }
@@ -145,6 +237,16 @@ export function getToken(): string | null {
 // Fetch wrapper                                                        //
 // ------------------------------------------------------------------ //
 
+function errorMessage(body: { detail?: unknown }): string {
+  const { detail } = body
+  if (typeof detail === 'string') return detail
+  // Validation errors: show the reasons rather than the raw structure
+  if (Array.isArray(detail) && detail.every((item) => typeof item?.msg === 'string')) {
+    return detail.map((item: { msg: string }) => item.msg.replace(/^Value error, /, '')).join('. ')
+  }
+  return JSON.stringify(detail ?? body)
+}
+
 async function request<T>(
   path: string,
   options: RequestInit = {}
@@ -168,11 +270,7 @@ async function request<T>(
 
   if (!res.ok) {
     const body = await res.json().catch(() => ({ detail: res.statusText }))
-    throw new Error(
-      typeof body.detail === 'string'
-        ? body.detail
-        : JSON.stringify(body.detail ?? body)
-    )
+    throw new Error(errorMessage(body))
   }
 
   if (res.status === 204) return undefined as T
@@ -193,6 +291,16 @@ export const authApi = {
     })
     if (!res.ok) throw new Error('Invalid credentials')
     return res.json()
+  },
+  options: () => request<ApiResponse<LoginOptions>>('/auth/options'),
+  me: () => request<ApiResponse<Me>>('/auth/me'),
+  ssoLoginUrl: `${BASE}/auth/sso/login`,
+  /** Collect the session the hub prepared while the browser returned from the provider. */
+  ssoSession: async (): Promise<string> => {
+    const res = await fetch(`${BASE}/auth/sso/session`, { method: 'POST' })
+    if (!res.ok) throw new Error('The sign-in expired. Try again.')
+    const body: ApiResponse<{ access_token: string }> = await res.json()
+    return body.data.access_token
   },
 }
 
@@ -223,12 +331,14 @@ export const serversApi = {
   get: (name: string) => request<ApiResponse<Server>>(`/servers/${name}`),
   create: (data: { name: string; path: string; description?: string; entrypoint_module?: string; language?: Server['language']; launch_command?: string; launch_args?: string[]; auto_start?: boolean; restart_on_error?: boolean; group_ids?: number[]; env_vars?: Record<string, string> }) =>
     request<ApiResponse<Server>>('/servers', { method: 'POST', body: JSON.stringify(data) }),
-  update: (name: string, data: Partial<Pick<Server, 'description' | 'entrypoint_module' | 'language' | 'launch_command' | 'launch_args' | 'env_vars' | 'disabled_tools' | 'auto_start' | 'restart_on_error' | 'group_ids' | 'rate_limit_rpm' | 'require_api_key'>> & { upstream_token?: string | null }) =>
+  update: (name: string, data: Partial<Pick<Server, 'description' | 'entrypoint_module' | 'language' | 'launch_command' | 'launch_args' | 'env_vars' | 'disabled_tools' | 'auto_start' | 'restart_on_error' | 'group_ids' | 'git_sync' | 'rate_limit_rpm' | 'require_api_key'>> & { upstream_token?: string | null; git_url?: string }) =>
     request<ApiResponse<Server>>(`/servers/${name}`, { method: 'PATCH', body: JSON.stringify(data) }),
   delete: (name: string) => request<void>(`/servers/${name}`, { method: 'DELETE' }),
   start: (name: string) => request<ApiResponse<Server>>(`/servers/${name}/start`, { method: 'POST' }),
   stop: (name: string) => request<ApiResponse<Server>>(`/servers/${name}/stop`, { method: 'POST' }),
   restart: (name: string) => request<ApiResponse<Server>>(`/servers/${name}/restart`, { method: 'POST' }),
+  detectRepository: (name: string) =>
+    request<ApiResponse<{ git_url: string | null }>>(`/servers/${name}/detected-repository`),
   tools: (name: string) => request<ApiResponse<McpTool[]>>(`/servers/${name}/tools`),
 }
 
@@ -299,6 +409,38 @@ export const statsApi = {
 
 export const configApi = {
   get: () => request<ApiResponse<RuntimeConfig>>('/config'),
+}
+
+// ------------------------------------------------------------------ //
+// Updates from Git                                                     //
+// ------------------------------------------------------------------ //
+
+export const gitSyncApi = {
+  get: () => request<ApiResponse<GitSyncSettings>>('/git-sync'),
+  update: (data: Partial<Omit<GitSyncSettings, 'token_set'>> & { token?: string }) =>
+    request<ApiResponse<GitSyncSettings>>('/git-sync', { method: 'PATCH', body: JSON.stringify(data) }),
+}
+
+// ------------------------------------------------------------------ //
+// Single sign-on                                                       //
+// ------------------------------------------------------------------ //
+
+export const ssoApi = {
+  get: () => request<ApiResponse<SsoSettings>>('/sso'),
+  update: (data: SsoSettingsUpdate) =>
+    request<ApiResponse<SsoSettings>>('/sso', { method: 'PATCH', body: JSON.stringify(data) }),
+  check: () => request<ApiResponse<SsoCheckResult[]>>('/sso/check', { method: 'POST' }),
+  rules: () => request<ApiResponse<SsoRule[]>>('/sso/rules'),
+  saveRule: (id: number | null, data: SsoRuleInput) =>
+    request<ApiResponse<SsoRule>>(id === null ? '/sso/rules' : `/sso/rules/${id}`, {
+      method: id === null ? 'POST' : 'PUT',
+      body: JSON.stringify(data),
+    }),
+  deleteRule: (id: number) => request<void>(`/sso/rules/${id}`, { method: 'DELETE' }),
+  users: (page: number) => request<ApiResponse<SsoUser[]>>(`/sso/users?page=${page}`),
+  setBlocked: (id: number, blocked: boolean) =>
+    request<ApiResponse<SsoUser>>(`/sso/users/${id}`, { method: 'PATCH', body: JSON.stringify({ blocked }) }),
+  deleteUser: (id: number) => request<void>(`/sso/users/${id}`, { method: 'DELETE' }),
 }
 
 // ------------------------------------------------------------------ //

@@ -6,8 +6,10 @@ import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
 import { Badge } from '@/components/ui/badge'
 import { Plus, SlidersHorizontal, Trash2, X } from 'lucide-react'
+import { useIsAdmin } from '@/store/auth'
 
 export default function Groups() {
+  const isAdmin = useIsAdmin()
   const [groups, setGroups] = useState<Group[]>([])
   const [servers, setServers] = useState<Server[]>([])
   const [loading, setLoading] = useState(true)
@@ -96,7 +98,7 @@ export default function Groups() {
       </div>
 
       {/* Create form */}
-      <Card>
+      {isAdmin && <Card>
         <CardHeader>
           <CardTitle>Create Group</CardTitle>
         </CardHeader>
@@ -144,7 +146,7 @@ export default function Groups() {
             Create
           </Button>
         </form>
-      </Card>
+      </Card>}
 
       {/* Groups list */}
       {groups.length === 0 ? (
@@ -182,19 +184,19 @@ export default function Groups() {
                               className="inline-flex items-center gap-1 rounded-full border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-transparent px-2 py-1 text-xs text-zinc-700 dark:text-zinc-300"
                             >
                               {server.name}
-                              <button
+                              {isAdmin && <button
                                 type="button"
                                 onClick={() => removeServerFromGroup(server, g.id)}
                                 aria-label={`Remove ${server.name} from ${g.name}`}
                                 className="text-zinc-400 hover:text-red-500 dark:text-zinc-500 dark:hover:text-red-400 transition-colors"
                               >
                                 <X size={12} aria-hidden="true" />
-                              </button>
+                              </button>}
                             </span>
                           ))}
                       </div>
                     )}
-                    <Select
+                    {isAdmin && <Select
                       value=""
                       onChange={(event) => {
                         const server = servers.find((item) => item.id === Number(event.target.value))
@@ -209,24 +211,24 @@ export default function Groups() {
                         .map((server) => (
                           <option key={server.id} value={server.id}>{server.name}</option>
                         ))}
-                    </Select>
+                    </Select>}
                   </div>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
-                  <button
+                  {g.can_edit && <button
                     onClick={() => setEditingGroup(g)}
                     aria-label={`Edit group ${g.name}`}
                     className="p-1.5 text-zinc-400 hover:text-zinc-700 dark:text-zinc-500 dark:hover:text-zinc-300 transition-colors"
                   >
                     <SlidersHorizontal size={14} aria-hidden="true" />
-                  </button>
-                  <button
+                  </button>}
+                  {isAdmin && <button
                     onClick={() => handleDelete(g.name)}
                     aria-label={`Delete group ${g.name}`}
                     className="p-1.5 text-zinc-400 hover:text-red-600 dark:text-zinc-500 dark:hover:text-red-400 transition-colors"
                   >
                     <Trash2 size={14} aria-hidden="true" />
-                  </button>
+                  </button>}
                 </div>
               </div>
             </Card>
@@ -257,6 +259,7 @@ function GroupSettingsDialog({
   onClose: () => void
   onSaved: () => Promise<void>
 }) {
+  const isAdmin = useIsAdmin()
   const [description, setDescription] = useState(group.description)
   const [requireApiKey, setRequireApiKey] = useState(group.require_api_key)
   const [rateLimit, setRateLimit] = useState(String(group.rate_limit_rpm))
@@ -276,7 +279,7 @@ function GroupSettingsDialog({
     try {
       await groupsApi.update(group.name, {
         description,
-        require_api_key: requireApiKey,
+        ...(isAdmin ? { require_api_key: requireApiKey } : {}),
         rate_limit_rpm: parsedRateLimit,
         hidden_tools: hiddenTools
           .split('\n')
@@ -327,7 +330,7 @@ function GroupSettingsDialog({
             <Input value={description} onChange={(event) => setDescription(event.target.value)} />
           </label>
 
-          <label className="flex items-center justify-between gap-4 rounded-lg border border-zinc-200 dark:border-zinc-800 p-3">
+          {isAdmin && <label className="flex items-center justify-between gap-4 rounded-lg border border-zinc-200 dark:border-zinc-800 p-3">
             <span>
               <span className="block text-sm font-medium text-zinc-800 dark:text-zinc-200">
                 Require API key
@@ -343,7 +346,7 @@ function GroupSettingsDialog({
               aria-label="Require API key for group"
               className="h-4 w-4 rounded border-zinc-300 text-blue-600 focus:ring-blue-500"
             />
-          </label>
+          </label>}
 
           <label className="block space-y-1.5">
             <span className="text-sm font-medium text-zinc-800 dark:text-zinc-200">Rate limit RPM</span>
