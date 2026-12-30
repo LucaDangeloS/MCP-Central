@@ -21,6 +21,12 @@ MCP Central is a self-hosted hub for deploying, managing, and proxying MCP serve
 Open **New → Remote Proxy** and enter the upstream URL. Choose Streamable HTTP or legacy
 HTTP + SSE and add a bearer token if required. Starting the proxy discovers and lists the
 upstream tools under **Servers**. MCP Central opens an upstream session for each tool call.
+
+An admin can change the URL, transport, token and token header later with the settings button of the
+server; restart it afterwards. The token is sent as `Authorization: Bearer <token>`. With another
+header, such as `X-API-Key`, the token is sent alone. A saved token is never shown again, and moving
+the server to another host requires entering it again.
+
 Use package deployment for local stdio servers.
 
 Proxies require a hub API key by default. Assign a server key or use a key from an

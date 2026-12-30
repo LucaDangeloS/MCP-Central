@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { configApi, gitSyncApi, groupsApi, logsApi, serversApi, type GitSyncSettings, type Group, type McpTool, type Server } from '@/lib/api'
 import { SettingToggle } from '@/components/SettingToggle'
+import { UpstreamSettings } from '@/components/UpstreamSettings'
+import { toUpstreamUpdate, toUpstreamValues } from '@/lib/upstream'
 import { GroupChip } from '@/components/GroupChip'
 import { GitDetails, GitSummary } from '@/components/GitStatus'
 import { repositoryUrl } from '@/lib/gitStatus'
@@ -252,6 +254,7 @@ function ExpandedServerCard({
     <div className="px-5 pb-5 border-t border-zinc-200 dark:border-zinc-800 space-y-3 text-sm pt-4">
       {server.source_type === 'proxy' ? (
         <>
+          {server.upstream_url && <Detail label="Upstream URL" value={server.upstream_url} />}
           <Detail label="Upstream transport" value={server.upstream_transport === 'sse' ? 'Legacy HTTP + SSE' : 'Streamable HTTP'} />
           <Detail label="Tool calls per minute" value={server.rate_limit_rpm ? String(server.rate_limit_rpm) : 'Unlimited'} />
         </>
@@ -413,8 +416,7 @@ function ServerSettingsDialog({
   const isProxy = server.source_type === 'proxy'
   const [rateLimit, setRateLimit] = useState(String(server.rate_limit_rpm))
   const [requireApiKey, setRequireApiKey] = useState(server.require_api_key)
-  const [upstreamToken, setUpstreamToken] = useState('')
-  const [removeUpstreamToken, setRemoveUpstreamToken] = useState(false)
+  const [upstream, setUpstream] = useState(() => toUpstreamValues(server))
   const [groupIds, setGroupIds] = useState<number[]>(server.group_ids)
   const [rows, setRows] = useState<ParameterRow[]>(() =>
     Object.entries(server.env_vars).map(([key, value], index) => ({
@@ -478,11 +480,8 @@ function ServerSettingsDialog({
         auto_start: autoStart,
         ...(isProxy ? { rate_limit_rpm: rate } : { restart_on_error: restartOnError }),
         ...(isAdmin ? { group_ids: groupIds } : {}),
-        ...(isAdmin && isProxy ? { require_api_key: requireApiKey } : {}),
+        ...(isAdmin && isProxy ? { require_api_key: requireApiKey, ...toUpstreamUpdate(upstream) } : {}),
         ...(isAdmin && !isProxy ? { git_sync: gitSync, git_url: gitUrl, env_vars: envVars } : {}),
-        ...(isAdmin && isProxy && (upstreamToken || removeUpstreamToken)
-          ? { upstream_token: removeUpstreamToken ? null : upstreamToken }
-          : {}),
       })
       await onSaved()
     } catch (e) {
@@ -512,7 +511,7 @@ function ServerSettingsDialog({
               {!isAdmin
                 ? 'Code, parameters and groups can only be changed by an admin.'
                 : isProxy
-                ? 'Manage endpoint access and the upstream call limit.'
+                ? 'Manage the upstream connection, endpoint access and the call limit.'
                 : 'Runtime parameters are passed as environment variables when the MCP server starts.'}
             </p>
           </div>
@@ -554,25 +553,15 @@ function ServerSettingsDialog({
 
           {isProxy ? (
             <div className="grid gap-3 text-sm">
+              {isAdmin && <UpstreamSettings server={server} values={upstream} onChange={setUpstream} />}
               <label className="grid gap-1">
                 Tool calls per minute (0 for unlimited)
                 <Input type="number" min={0} max={100000} value={rateLimit} onChange={(event) => setRateLimit(event.target.value)} />
               </label>
-              {isAdmin && <>
-              <label className="grid gap-1">
-                Replacement upstream bearer token
-                <Input type="password" autoComplete="new-password" value={upstreamToken} disabled={removeUpstreamToken} onChange={(event) => setUpstreamToken(event.target.value)} />
-              </label>
-              <label className="flex items-center gap-2">
+              {isAdmin && <label className="flex items-center gap-2">
                 <input type="checkbox" checked={requireApiKey} onChange={(event) => setRequireApiKey(event.target.checked)} />
                 Require a hub API key
-              </label>
-              <label className="flex items-center gap-2">
-                <input type="checkbox" checked={removeUpstreamToken} onChange={(event) => setRemoveUpstreamToken(event.target.checked)} />
-                Remove upstream bearer token
-              </label>
-              {server.status === 'running' && <p className="text-xs text-zinc-500">Restart the proxy after changing its token.</p>}
-              </>}
+              </label>}
             </div>
           ) : <label className="flex items-center justify-between gap-4 rounded-lg border border-zinc-200 dark:border-zinc-800 p-3">
             <span>
