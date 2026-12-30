@@ -240,11 +240,6 @@ def create_mcp_router(publish_log_entry: Callable[[LogEntry], None] | None = Non
                 return _jsonrpc_error(req_id, -32029, "Group tool call rate limit exceeded.")
             if server and not _allow_call("server", server.id, server.rate_limit_rpm):
                 return _jsonrpc_error(req_id, -32029, "Server tool call rate limit exceeded.")
-            remote = (
-                get_process_manager().remote_servers.get(server.name)
-                if server and server.source_type == "proxy"
-                else None
-            )
             started = perf_counter()
             response = await mcp_router.route_tools_call(tool_name, arguments, req_id, db)
             if server:
@@ -252,22 +247,16 @@ def create_mcp_router(publish_log_entry: Callable[[LogEntry], None] | None = Non
                 failed = "error" in response or (
                     isinstance(result, dict) and result.get("isError") is True
                 )
-                if remote:
-                    stream = LogStream.stdout
-                    message = remote.redact(f"Upstream response for {tool_name}")
-                    raw = remote.redact(json.dumps(response, ensure_ascii=False))
-                else:
-                    stream = LogStream.hub
-                    outcome = "error" if failed else "success"
-                    duration_ms = round((perf_counter() - started) * 1000)
-                    message = f"Tool {parsed[1]} finished with {outcome} in {duration_ms} ms"
-                    raw = message
+                # Never log the response: it can hold private data, such as chat messages.
+                outcome = "error" if failed else "success"
+                duration_ms = round((perf_counter() - started) * 1000)
+                message = f"Tool {parsed[1]} finished with {outcome} in {duration_ms} ms"
                 entry = LogEntry(
                     server_name=server.name,
-                    stream=stream.value,
+                    stream=LogStream.hub.value,
                     level=LogLevel.error.value if failed else LogLevel.info.value,
                     message=message,
-                    raw=raw,
+                    raw=message,
                 )
                 db.add(entry)
                 await db.commit()

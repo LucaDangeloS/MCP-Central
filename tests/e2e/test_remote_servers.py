@@ -107,7 +107,9 @@ async def test_remote_streamable_http(
 
     logs = await client.get("/api/v1/logs?server_name=remote-server", headers=auth_headers)
     assert len(logs.json()["data"]) == 1
-    assert "echo [REDACTED]" in logs.json()["data"][0]["raw"]
+    entry = logs.json()["data"][0]
+    assert entry["raw"].startswith("Tool echo finished with success in ")
+    assert "echo [REDACTED]" not in json.dumps(entry)
     keys = await client.get("/api/v1/keys", headers=auth_headers)
     assert keys.json()["data"][0]["last_used_at"].endswith("Z")
 

@@ -26,7 +26,7 @@ Proxies require a hub API key by default. Assign a server key or use a key from 
 authenticated group that contains the server.
 Set a tool-call limit to cap the combined calls to that proxy across MCP endpoints.
 Limits reset on process restart and are enforced in one-minute windows.
-Upstream tool responses and errors appear under **Logs**. The upstream bearer token is
+**Logs** records each call's tool, outcome and duration, never its response. The upstream bearer token is
 encrypted using the hub's `SECRET_KEY`, so changing that key requires re-entering the token.
 
 ## Quick Start
