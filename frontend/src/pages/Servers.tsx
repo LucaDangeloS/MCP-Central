@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { configApi, gitSyncApi, groupsApi, logsApi, serversApi, type GitSyncSettings, type Group, type McpTool, type Server } from '@/lib/api'
 import { SettingToggle } from '@/components/SettingToggle'
+import { GroupChip } from '@/components/GroupChip'
 import { GitDetails, GitSummary } from '@/components/GitStatus'
 import { repositoryUrl } from '@/lib/gitStatus'
 import { Card } from '@/components/ui/card'
@@ -136,15 +137,16 @@ export default function Servers() {
                       <code className="rounded bg-zinc-100 dark:bg-zinc-900 px-1.5 py-0.5 font-mono text-blue-600 dark:text-blue-300 border border-zinc-200 dark:border-transparent">
                         {serviceUrl}/mcp/server/{server.name}
                       </code>
-                      {server.group_ids.length > 0 && (
-                        <span className="text-zinc-500">
-                          groups: {server.group_ids
-                            .map((id) => groups.find((group) => group.id === id)?.name ?? id)
-                            .join(', ')}
-                        </span>
-                      )}
                       {gitSync && <GitSummary server={server} settings={gitSync} />}
                     </div>
+                    {server.group_ids.length > 0 && (
+                      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs text-zinc-500">Groups</span>
+                        {groups
+                          .filter((group) => server.group_ids.includes(group.id))
+                          .map((group) => <GroupChip key={group.id} group={group} />)}
+                      </div>
+                    )}
                   </div>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">

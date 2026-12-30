@@ -1,5 +1,8 @@
 import { useEffect, useState } from 'react'
-import { configApi, groupsApi, serversApi, type Group, type Server } from '@/lib/api'
+import { configApi, groupsApi, serversApi, type Group, type GroupColor, type Server } from '@/lib/api'
+import { GroupColorPicker } from '@/components/GroupColorPicker'
+import { groupColors } from '@/lib/groupColors'
+import { cn } from '@/lib/utils'
 import { Card, CardHeader, CardTitle } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -60,6 +63,16 @@ export default function Groups() {
       await load()
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to delete group')
+    }
+  }
+
+  const changeColor = async (group: Group, color: GroupColor) => {
+    try {
+      setError(null)
+      const { data } = await groupsApi.update(group.name, { color })
+      setGroups((current) => current.map((item) => (item.id === data.id ? data : item)))
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to change the color')
     }
   }
 
@@ -140,13 +153,14 @@ export default function Groups() {
             />
             Require API key
           </label>
-          {error && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{error}</p>}
           <Button type="submit" loading={creating} size="sm">
             <Plus size={14} aria-hidden="true" />
             Create
           </Button>
         </form>
       </Card>}
+
+      {error && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{error}</p>}
 
       {/* Groups list */}
       {groups.length === 0 ? (
@@ -156,10 +170,11 @@ export default function Groups() {
       ) : (
         <div className="space-y-3">
           {groups.map((g) => (
-            <Card key={g.id}>
+            <Card key={g.id} className={cn('border-l-4', groupColors[g.color].edge)}>
               <div className="flex items-start justify-between gap-4">
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <GroupColorPicker group={g} onPick={(color) => changeColor(g, color)} />
                     <span className="font-medium text-zinc-900 dark:text-zinc-100 text-sm">{g.name}</span>
                     {g.require_api_key && <Badge variant="warning">API key required</Badge>}
                   </div>

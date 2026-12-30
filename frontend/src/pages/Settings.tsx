@@ -117,7 +117,7 @@ export default function Settings() {
                 onChange={(event) => change({ repositories_url: event.target.value })}
               />
               <p className={hintClass}>
-                Forgejo address including the owner. A server uses the repository with its own name here, unless you give it a different address.
+                The address must include the user or organization that owns the repositories.
               </p>
             </div>
 
