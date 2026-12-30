@@ -14,7 +14,7 @@ from hub.api.responses import ok, paginated
 from hub.auth.access import Access
 from hub.auth.admin import get_access, get_current_admin
 from hub.database import get_db
-from hub.models.group import Group, GroupCreate, GroupRead, GroupUpdate
+from hub.models.group import Group, GroupColor, GroupCreate, GroupRead, GroupUpdate
 
 logger = structlog.get_logger(__name__)
 
@@ -45,6 +45,12 @@ async def _get_visible_group(db: AsyncSession, name: str, access: Access) -> Gro
 def _read_group(group: Group, access: Access) -> GroupRead:
     can_edit = access.can_edit_group(group.id)
     return GroupRead.model_validate(group).model_copy(update={"can_edit": can_edit})
+
+
+async def _least_used_color(db: AsyncSession) -> GroupColor:
+    rows = await db.execute(select(Group.color, func.count()).group_by(Group.color))
+    uses = {row[0]: row[1] for row in rows}
+    return min(GroupColor, key=lambda color: uses.get(color.value, 0))
 
 
 @router.get("", summary="List the groups you can see")
@@ -89,6 +95,7 @@ async def create_group(
         require_api_key=payload.require_api_key,
         hidden_tools=json.dumps(payload.hidden_tools),
         rate_limit_rpm=payload.rate_limit_rpm,
+        color=(payload.color or await _least_used_color(db)).value,
     )
     db.add(group)
     await db.flush()
@@ -124,6 +131,8 @@ async def update_group(
         group.hidden_tools = json.dumps(payload.hidden_tools)
     if payload.rate_limit_rpm is not None:
         group.rate_limit_rpm = payload.rate_limit_rpm
+    if payload.color is not None:
+        group.color = payload.color.value
 
     await db.flush()
     await db.refresh(group)

@@ -70,6 +70,9 @@ export interface McpTool {
   }
 }
 
+export type GroupColor =
+  | 'blue' | 'orange' | 'green' | 'purple' | 'pink' | 'teal' | 'yellow' | 'red' | 'lime' | 'gray'
+
 export interface Group {
   id: number
   name: string
@@ -77,6 +80,7 @@ export interface Group {
   require_api_key: boolean
   hidden_tools: string[]
   rate_limit_rpm: number
+  color: GroupColor
   can_edit: boolean
   created_at: string
   updated_at: string
@@ -347,7 +351,7 @@ export const serversApi = {
 // ------------------------------------------------------------------ //
 
 export const groupsApi = {
-  list: () => request<ApiResponse<Group[]>>('/groups'),
+  list: () => request<ApiResponse<Group[]>>('/groups?page_size=200'),
   get: (name: string) => request<ApiResponse<Group>>(`/groups/${name}`),
   create: (data: { name: string; description?: string; require_api_key?: boolean; rate_limit_rpm?: number }) =>
     request<ApiResponse<Group>>('/groups', { method: 'POST', body: JSON.stringify(data) }),

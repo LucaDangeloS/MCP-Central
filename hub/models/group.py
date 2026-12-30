@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import enum
 from datetime import datetime
 
 from pydantic import BaseModel, Field, field_validator
@@ -13,6 +14,21 @@ from hub.models.associations import server_groups
 from hub.models.base import TimestampMixin
 
 _NAME_PATTERN = r"^[a-z0-9][a-z0-9_-]{1,62}[a-z0-9]$"
+
+
+class GroupColor(enum.StrEnum):
+    """Colors that tell groups apart in the UI, in the order new groups receive them."""
+
+    blue = "blue"
+    orange = "orange"
+    green = "green"
+    purple = "purple"
+    pink = "pink"
+    teal = "teal"
+    yellow = "yellow"
+    red = "red"
+    lime = "lime"
+    gray = "gray"
 
 
 class Group(Base, TimestampMixin):
@@ -28,6 +44,7 @@ class Group(Base, TimestampMixin):
     hidden_tools: Mapped[str] = mapped_column(Text, nullable=False, default="[]")
     # requests per minute; 0 = unlimited
     rate_limit_rpm: Mapped[int] = mapped_column(nullable=False, default=0)
+    color: Mapped[str] = mapped_column(String(16), nullable=False, default=GroupColor.blue.value)
 
     # Relationships
     servers: Mapped[list["McpServer"]] = relationship(  # type: ignore[name-defined]  # noqa: F821
@@ -49,6 +66,7 @@ class GroupCreate(BaseModel):
     require_api_key: bool = False
     hidden_tools: list[str] = Field(default_factory=list)
     rate_limit_rpm: int = Field(default=0, ge=0)
+    color: GroupColor | None = None  # None picks the least used one
 
 
 class GroupUpdate(BaseModel):
@@ -56,6 +74,7 @@ class GroupUpdate(BaseModel):
     require_api_key: bool | None = None
     hidden_tools: list[str] | None = None
     rate_limit_rpm: int | None = Field(default=None, ge=0)
+    color: GroupColor | None = None
 
 
 class GroupRead(BaseModel):
@@ -67,6 +86,7 @@ class GroupRead(BaseModel):
     require_api_key: bool
     hidden_tools: list[str]
     rate_limit_rpm: int
+    color: GroupColor
     can_edit: bool = True  # for the person asking
     created_at: datetime
     updated_at: datetime
