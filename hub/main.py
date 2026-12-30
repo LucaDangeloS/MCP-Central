@@ -13,8 +13,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
-from hub.api import auth, config, groups, keys, logs, servers, stats, upload
+from hub.api import auth, config, groups, keys, logs, servers, sso, stats, upload
 from hub.api import git_sync as git_sync_api
+from hub.auth.sso import load_sso_config, sso_problem
 from hub.config import get_settings
 from hub.database import AsyncSessionLocal, init_db
 from hub.git_sync import GitSync
@@ -71,6 +72,12 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
             f"servers_dir={settings.servers_dir}"
         ),
     )
+
+    async with AsyncSessionLocal() as db:
+        problem = await sso_problem(db, await load_sso_config(db))
+    if problem:
+        logger.error("sso_not_ready", problem=problem)
+        await logs.write_hub_log("error", problem)
 
     yield
 
@@ -149,6 +156,7 @@ def create_app() -> FastAPI:
     app.include_router(config.router, prefix=prefix)
     app.include_router(git_sync_api.router, prefix=prefix)
     app.include_router(auth.router, prefix=prefix)
+    app.include_router(sso.router, prefix=prefix)
     app.include_router(servers.router, prefix=prefix)
     app.include_router(groups.router, prefix=prefix)
     app.include_router(keys.router, prefix=prefix)

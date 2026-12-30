@@ -225,6 +225,7 @@ class ServerRead(BaseModel):
     last_error: str | None
     last_error_at: datetime | None
     group_ids: list[int]
+    can_edit: bool = True  # for the person asking
     created_at: datetime
     updated_at: datetime
 

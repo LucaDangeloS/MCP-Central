@@ -1,6 +1,9 @@
 import { useEffect, useState } from 'react'
 import { gitSyncApi, type GitSyncSettings } from '@/lib/api'
 import { SettingToggle } from '@/components/SettingToggle'
+import { SsoConnection } from '@/components/SsoConnection'
+import { SsoRules } from '@/components/SsoRules'
+import { SsoUsers } from '@/components/SsoUsers'
 import { Button } from '@/components/ui/button'
 import { Card, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -9,6 +12,7 @@ const labelClass = 'block text-sm font-medium text-zinc-800 dark:text-zinc-200'
 const hintClass = 'text-xs text-zinc-500 dark:text-zinc-400'
 
 export default function Settings() {
+  const [ruleChanges, setRuleChanges] = useState(0)
   const [settings, setSettings] = useState<GitSyncSettings | null>(null)
   const [token, setToken] = useState('')
   const [saving, setSaving] = useState(false)
@@ -147,6 +151,11 @@ export default function Settings() {
           </form>
         </Card>
       )}
+
+      <SsoConnection />
+      <SsoRules onChanged={() => setRuleChanges((count) => count + 1)} />
+      {/* Remounted after a rule change, because the roles shown follow from the rules */}
+      <SsoUsers key={ruleChanges} />
     </div>
   )
 }

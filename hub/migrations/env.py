@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import create_async_engine
 # Import all models so Alembic can detect them
 from hub.config import get_settings
 from hub.database import Base
-from hub.models import ApiKey, Group, LogEntry, McpServer  # noqa: F401
+from hub.models import ApiKey, Group, LogEntry, McpServer, SsoUser  # noqa: F401
 
 config = context.config
 if config.config_file_name is not None:

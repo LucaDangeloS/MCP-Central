@@ -67,6 +67,7 @@ class GroupRead(BaseModel):
     require_api_key: bool
     hidden_tools: list[str]
     rate_limit_rpm: int
+    can_edit: bool = True  # for the person asking
     created_at: datetime
     updated_at: datetime
 

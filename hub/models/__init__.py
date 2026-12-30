@@ -6,6 +6,7 @@ from hub.models.git_sync import GitSyncSettings
 from hub.models.group import Group
 from hub.models.log_entry import LogEntry
 from hub.models.server import McpServer
+from hub.models.sso import SsoGrant, SsoRule, SsoSettings, SsoUser
 from hub.models.tool_call import ToolCallCount
 
 __all__ = [
@@ -14,6 +15,10 @@ __all__ = [
     "Group",
     "LogEntry",
     "McpServer",
+    "SsoGrant",
+    "SsoRule",
+    "SsoSettings",
+    "SsoUser",
     "ToolCallCount",
     "server_groups",
 ]

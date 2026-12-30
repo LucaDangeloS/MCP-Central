@@ -14,7 +14,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from hub.api.git_sync import check_git_now
 from hub.api.responses import ok, paginated
-from hub.auth.admin import get_current_admin
+from hub.auth.access import Access
+from hub.auth.admin import get_access, get_current_admin
 from hub.config import get_settings
 from hub.database import get_db
 from hub.git_url import detect_git_url
@@ -30,7 +31,19 @@ logger = structlog.get_logger(__name__)
 router = APIRouter(prefix="/servers", tags=["servers"])
 
 AdminDep = Annotated[str, Depends(get_current_admin)]
+AccessDep = Annotated[Access, Depends(get_access)]
 DbDep = Annotated[AsyncSession, Depends(get_db)]
+
+
+# What someone who may edit a server can change without being an admin. Everything else decides
+# which code runs, holds secrets, or changes who has access.
+_EDITOR_FIELDS = {
+    "description",
+    "disabled_tools",
+    "auto_start",
+    "restart_on_error",
+    "rate_limit_rpm",
+}
 
 
 async def _get_server_or_404(db: AsyncSession, name: str) -> McpServer:
@@ -44,6 +57,36 @@ async def _get_server_or_404(db: AsyncSession, name: str) -> McpServer:
             detail=f"Server '{name}' not found",
         )
     return server
+
+
+async def _get_server_for(
+    db: AsyncSession, name: str, access: Access, *, edit: bool = False
+) -> McpServer:
+    server = await _get_server_or_404(db, name)
+    if not access.can_view_server(server):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail=f"Server '{name}' not found"
+        )
+    if edit and not access.can_edit_server(server):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="You can only view this server"
+        )
+    return server
+
+
+def _read_server(server: McpServer, access: Access) -> ServerRead:
+    """Serialize a server, without secrets and hidden groups unless an admin asks."""
+    data = ServerRead.model_validate(server)
+    if access.is_admin:
+        return data
+    return data.model_copy(
+        update={
+            "can_edit": access.can_edit_server(server),
+            "env_vars": dict.fromkeys(data.env_vars, "***"),
+            "launch_args": [],
+            "group_ids": [gid for gid in data.group_ids if access.can_view_group(gid)],
+        }
+    )
 
 
 async def _load_groups(db: AsyncSession, group_ids: list[int]) -> list[Group]:
@@ -69,16 +112,16 @@ async def _reload_server(db: AsyncSession, server_id: int) -> McpServer:
     return result.scalar_one()
 
 
-@router.get("", summary="List all MCP servers")
+@router.get("", summary="List the MCP servers you can see")
 async def list_servers(
-    _admin: AdminDep,
+    access: AccessDep,
     db: DbDep,
     page: int = Query(default=1, ge=1),
     page_size: int = Query(default=50, ge=1, le=200),
     group_id: int | None = None,
     status_filter: str | None = Query(default=None, alias="status"),
 ) -> dict[str, Any]:
-    q = select(McpServer)
+    q = select(McpServer).where(access.visible_servers())
     if group_id is not None:
         q = q.where(McpServer.groups.any(Group.id == group_id))
     if status_filter is not None:
@@ -92,7 +135,7 @@ async def list_servers(
     servers = result.scalars().all()
 
     return paginated(
-        [ServerRead.model_validate(s) for s in servers],
+        [_read_server(s, access) for s in servers],
         total=total,
         page=page,
         page_size=page_size,
@@ -159,22 +202,27 @@ async def create_server(
 @router.get("/{name}", summary="Get a single MCP server")
 async def get_server(
     name: str,
-    _admin: AdminDep,
+    access: AccessDep,
     db: DbDep,
 ) -> dict[str, Any]:
-    server = await _get_server_or_404(db, name)
-    return ok(ServerRead.model_validate(server))
+    server = await _get_server_for(db, name, access)
+    return ok(_read_server(server, access))
 
 
 @router.patch("/{name}", summary="Update MCP server metadata")
 async def update_server(
     name: str,
     payload: ServerUpdate,
-    _admin: AdminDep,
+    access: AccessDep,
     db: DbDep,
     request: Request,
 ) -> dict[str, Any]:
-    server = await _get_server_or_404(db, name)
+    server = await _get_server_for(db, name, access, edit=True)
+    if not access.is_admin and (forbidden := payload.model_fields_set - _EDITOR_FIELDS):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"Only admins can change: {', '.join(sorted(forbidden))}",
+        )
 
     if payload.description is not None:
         server.description = payload.description
@@ -223,11 +271,11 @@ async def update_server(
 
     await db.flush()
     server = await _reload_server(db, server.id)
-    logger.info("server_updated", server_name=server.name)
+    logger.info("server_updated", server_name=server.name, by=access.username)
     if payload.git_sync:
         await db.commit()
         check_git_now(request)
-    return ok(ServerRead.model_validate(server))
+    return ok(_read_server(server, access))
 
 
 @router.get("/{name}/detected-repository", summary="Find the repository in the deployed files")
@@ -240,14 +288,14 @@ async def detect_server_repository(name: str, _admin: AdminDep, db: DbDep) -> di
 @router.get("/{name}/tools", summary="List tools exposed by a running MCP server")
 async def list_server_tools(
     name: str,
-    _admin: AdminDep,
+    access: AccessDep,
     db: DbDep,
 ) -> dict[str, Any]:
     """Return the raw tool list from the MCP server's in-memory registry.
 
     Works only while the server is running; returns an empty list otherwise.
     """
-    await _get_server_or_404(db, name)
+    await _get_server_for(db, name, access)
     pm = get_process_manager()
     if not hasattr(pm, "_mcp_router"):
         return ok([])
@@ -320,10 +368,10 @@ async def delete_server(
 @router.post("/{name}/start", summary="Start an MCP server process")
 async def start_server(
     name: str,
-    _admin: AdminDep,
+    access: AccessDep,
     db: DbDep,
 ) -> dict[str, Any]:
-    await _get_server_or_404(db, name)
+    await _get_server_for(db, name, access, edit=True)
     pm = get_process_manager()
     try:
         await pm.start_server(name)
@@ -336,30 +384,30 @@ async def start_server(
                 "traceback": traceback.format_exc(),
             },
         ) from exc
-    server = await _get_server_or_404(db, name)
-    return ok(ServerRead.model_validate(server))
+    server = await _get_server_for(db, name, access, edit=True)
+    return ok(_read_server(server, access))
 
 
 @router.post("/{name}/stop", summary="Stop an MCP server process")
 async def stop_server(
     name: str,
-    _admin: AdminDep,
+    access: AccessDep,
     db: DbDep,
 ) -> dict[str, Any]:
-    await _get_server_or_404(db, name)
+    await _get_server_for(db, name, access, edit=True)
     pm = get_process_manager()
     await pm.stop_server(name)
-    server = await _get_server_or_404(db, name)
-    return ok(ServerRead.model_validate(server))
+    server = await _get_server_for(db, name, access, edit=True)
+    return ok(_read_server(server, access))
 
 
 @router.post("/{name}/restart", summary="Restart an MCP server process")
 async def restart_server(
     name: str,
-    _admin: AdminDep,
+    access: AccessDep,
     db: DbDep,
 ) -> dict[str, Any]:
-    await _get_server_or_404(db, name)
+    await _get_server_for(db, name, access, edit=True)
     pm = get_process_manager()
     try:
         await pm.restart_server(name)
@@ -372,5 +420,5 @@ async def restart_server(
                 "traceback": traceback.format_exc(),
             },
         ) from exc
-    server = await _get_server_or_404(db, name)
-    return ok(ServerRead.model_validate(server))
+    server = await _get_server_for(db, name, access, edit=True)
+    return ok(_read_server(server, access))

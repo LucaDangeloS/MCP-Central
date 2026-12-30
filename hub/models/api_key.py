@@ -10,6 +10,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from hub.database import Base
 from hub.models.base import TimestampMixin
+from hub.models.sso import SsoUser
 
 
 class ApiKey(Base, TimestampMixin):
@@ -46,6 +47,16 @@ class ApiKey(Base, TimestampMixin):
     server: Mapped[McpServer | None] = relationship(  # type: ignore[name-defined]  # noqa: F821
         "McpServer", back_populates="api_keys"
     )
+    # Set when a user made the key for themselves: it stops working when they lose access to its
+    # group or server. Keys made by admins belong to the hub and have no owner.
+    owner_id: Mapped[int | None] = mapped_column(
+        ForeignKey("sso_users.id", name="fk_api_keys_sso_users"), nullable=True, index=True
+    )
+    owner: Mapped[SsoUser | None] = relationship("SsoUser", lazy="joined")
+
+    @property
+    def owner_name(self) -> str | None:
+        return self.owner.username if self.owner else None
 
 
 # ------------------------------------------------------------------ #
@@ -79,6 +90,7 @@ class ApiKeyRead(BaseModel):
     server_id: int | None
     created_at: datetime
     last_used_at: datetime | None = None
+    owner_name: str | None = None
 
     @field_validator("last_used_at")
     @classmethod

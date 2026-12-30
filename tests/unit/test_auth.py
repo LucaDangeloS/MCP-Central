@@ -11,7 +11,7 @@ from hub.auth.admin import (
     TOKEN_TYPE_REFRESH,
     create_access_token,
     create_refresh_token,
-    get_current_admin_from_request,
+    get_token_from_request,
     hash_password,
     verify_admin_credentials,
     verify_password,
@@ -91,7 +91,7 @@ class TestJwtTokens:
             }
         )
 
-        assert await get_current_admin_from_request(request) == "admin"
+        assert await get_token_from_request(request) == token
 
 
 class TestApiKeyGeneration:

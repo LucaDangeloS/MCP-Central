@@ -27,6 +27,13 @@ services:
       ADMIN_USERNAME: "${ADMIN_USERNAME:-admin}"
       ADMIN_PASSWORD: "${ADMIN_PASSWORD:?ADMIN_PASSWORD must be set in .env}"
 
+      # ---- Single sign-on ----
+      SSO_ONLY: "${SSO_ONLY:-false}"
+      SSO_ISSUER_URL: "${SSO_ISSUER_URL:-}"
+      SSO_CLIENT_ID: "${SSO_CLIENT_ID:-}"
+      SSO_CLIENT_SECRET: "${SSO_CLIENT_SECRET:-}"
+      SSO_ADMIN_GROUPS: "${SSO_ADMIN_GROUPS:-}"
+
       # ---- Paths ----
       DATA_DIR: /app/data
       SERVERS_DIR: /app/servers

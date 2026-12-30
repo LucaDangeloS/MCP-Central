@@ -10,8 +10,13 @@ import structlog
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer
 from jose import JWTError, jwt
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from hub.auth.access import Access
+from hub.auth.sso import access_for_user, load_sso_config
 from hub.config import get_settings
+from hub.database import get_db
+from hub.models.sso import SsoUser
 
 logger = structlog.get_logger(__name__)
 
@@ -39,16 +44,20 @@ def verify_admin_credentials(username: str, password: str) -> bool:
     return verify_password(password, hash_password(settings.admin_password))
 
 
-def _make_token(sub: str, token_type: str, expire_minutes: int) -> str:
+def _make_token(
+    sub: str, token_type: str, expire_minutes: int, sso_user_id: int | None = None
+) -> str:
     settings = get_settings()
     expire = datetime.now(UTC) + timedelta(minutes=expire_minutes)
-    payload = {
+    payload: dict[str, object] = {
         "sub": sub,
         "type": token_type,
         "exp": expire,
         "iat": datetime.now(UTC),
     }
-    return jwt.encode(payload, settings.secret_key, algorithm=settings.jwt_algorithm)
+    if sso_user_id is not None:
+        payload["sso_user_id"] = sso_user_id
+    return str(jwt.encode(payload, settings.secret_key, algorithm=settings.jwt_algorithm))
 
 
 def create_access_token(username: str) -> str:
@@ -56,52 +65,90 @@ def create_access_token(username: str) -> str:
     return _make_token(username, TOKEN_TYPE_ACCESS, settings.access_token_expire_minutes)
 
 
+def create_sso_token(user: SsoUser) -> str:
+    minutes = get_settings().access_token_expire_minutes
+    return _make_token(user.subject, TOKEN_TYPE_ACCESS, minutes, user.id)
+
+
 def create_refresh_token(username: str) -> str:
     settings = get_settings()
     return _make_token(username, TOKEN_TYPE_REFRESH, settings.refresh_token_expire_minutes)
 
 
-async def get_current_admin(
+def _credentials_error() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Could not validate credentials",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
+async def resolve_access(token: str, db: AsyncSession) -> Access:
+    """Validate a session token and return what its owner may do right now.
+
+    Rules, blocks and the login mode are looked up every time, so changing them
+    also applies to people who are already signed in.
+    """
+    settings = get_settings()
+    try:
+        payload = jwt.decode(token, settings.secret_key, algorithms=[settings.jwt_algorithm])
+    except JWTError as exc:
+        logger.warning("jwt_validation_failed", error=str(exc))
+        raise _credentials_error() from exc
+    subject = payload.get("sub")
+    if subject is None or payload.get("type") != TOKEN_TYPE_ACCESS:
+        raise _credentials_error()
+
+    user_id = payload.get("sso_user_id")
+    if user_id is None:
+        if settings.sso_only:
+            raise _credentials_error()
+        return Access.admin(subject)
+
+    config = await load_sso_config(db)
+    user = await db.get(SsoUser, user_id)
+    if (
+        not config.usable
+        or user is None
+        or user.subject != subject
+        or user.issuer.rstrip("/") != config.issuer_url
+    ):
+        raise _credentials_error()
+    access = await access_for_user(db, user, config)
+    if access is None:
+        raise _credentials_error()
+    return access
+
+
+async def get_access(
     token: Annotated[str, Depends(_oauth2_scheme)],
-) -> str:
-    """FastAPI dependency — validates JWT and returns the admin username."""
-    return _validate_access_token(token)
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> Access:
+    """FastAPI dependency — anyone signed in. The route must apply the scope itself."""
+    return await resolve_access(token, db)
 
 
-async def get_current_admin_from_request(request: Request) -> str:
-    """Validate admin auth from a bearer header or `token` query parameter.
+async def get_admin_access(access: Annotated[Access, Depends(get_access)]) -> Access:
+    """FastAPI dependency — requires the admin role."""
+    if not access.is_admin:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Only admins can do this")
+    return access
+
+
+async def get_current_admin(access: Annotated[Access, Depends(get_admin_access)]) -> str:
+    """FastAPI dependency — requires the admin role and returns the username."""
+    return access.username
+
+
+async def get_token_from_request(request: Request) -> str:
+    """Read the session token from a bearer header or the `token` query parameter.
 
     Browser EventSource cannot set Authorization headers, so SSE endpoints use this dependency.
     """
     auth_header = request.headers.get("authorization", "")
     if auth_header.lower().startswith("bearer "):
-        return _validate_access_token(auth_header[7:].strip())
-
+        return auth_header[7:].strip()
     token = request.query_params.get("token")
-    if token:
-        return _validate_access_token(token)
-
-    raise HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Could not validate credentials",
-        headers={"WWW-Authenticate": "Bearer"},
-    )
-
-
-def _validate_access_token(token: str) -> str:
-    credentials_exc = HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Could not validate credentials",
-        headers={"WWW-Authenticate": "Bearer"},
-    )
-    settings = get_settings()
-    try:
-        payload = jwt.decode(token, settings.secret_key, algorithms=[settings.jwt_algorithm])
-        username: str | None = payload.get("sub")
-        token_type: str | None = payload.get("type")
-        if username is None or token_type != TOKEN_TYPE_ACCESS:
-            raise credentials_exc
-    except JWTError as exc:
-        logger.warning("jwt_validation_failed", error=str(exc))
-        raise credentials_exc from exc
-    return username
+    if not token:
+        raise _credentials_error()
+    return token

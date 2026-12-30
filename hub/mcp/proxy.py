@@ -25,7 +25,13 @@ from fastapi.responses import JSONResponse, Response, StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from hub.auth.api_keys import hash_key, record_key_use
+from hub.auth.api_keys import (
+    group_requires_key,
+    hash_key,
+    owner_keeps_access,
+    record_key_use,
+    server_requires_key,
+)
 from hub.config import get_settings
 from hub.database import get_db
 from hub.mcp.router import McpRouter, _jsonrpc_error
@@ -68,33 +74,11 @@ def create_mcp_router(publish_log_entry: Callable[[LogEntry], None] | None = Non
             pm._mcp_router = McpRouter(pm)
         return pm._mcp_router
 
-    async def _count_group_keys(db: AsyncSession, group_id: int) -> int:
-        result = await db.execute(
-            select(func.count()).select_from(ApiKey).where(ApiKey.group_id == group_id)
-        )
-        return result.scalar_one()
-
-    async def _count_server_keys(db: AsyncSession, server_id: int) -> int:
-        result = await db.execute(
-            select(func.count()).select_from(ApiKey).where(ApiKey.server_id == server_id)
-        )
-        return result.scalar_one()
-
-    async def _server_endpoint_requires_key(db: AsyncSession, server: McpServer) -> bool:
-        if server.require_api_key or await _count_server_keys(db, server.id) > 0:
-            return True
-        for group in server.groups:
-            if group.require_api_key:
-                return True
-            if await _count_group_keys(db, group.id) > 0:
-                return True
-        return False
-
     async def _validate_raw_key(db: AsyncSession, raw_key: str) -> ApiKey:
         key_hash = hash_key(raw_key)
         key_result = await db.execute(select(ApiKey).where(ApiKey.key_hash == key_hash))
         api_key = key_result.scalar_one_or_none()
-        if api_key is None:
+        if api_key is None or not await owner_keeps_access(db, api_key):
             raise HTTPException(status_code=401, detail="Invalid or revoked API key")
         return api_key
 
@@ -163,7 +147,7 @@ def create_mcp_router(publish_log_entry: Callable[[LogEntry], None] | None = Non
         servers = result.scalars().all()
         names: set[str] = set()
         for server in servers:
-            if not await _server_endpoint_requires_key(db, server):
+            if not await server_requires_key(db, server):
                 names.add(server.name)
             if api_key is None:
                 continue
@@ -339,7 +323,7 @@ def create_mcp_router(publish_log_entry: Callable[[LogEntry], None] | None = Non
         if group is None:
             raise HTTPException(status_code=404, detail=f"Group '{group_name}' not found")
 
-        api_key_required = group.require_api_key or await _count_group_keys(db, group.id) > 0
+        api_key_required = await group_requires_key(db, group)
         api_key = await _validate_group_key(db, request, group, api_key_required)
 
         # Get server names in this group
@@ -351,7 +335,7 @@ def create_mcp_router(publish_log_entry: Callable[[LogEntry], None] | None = Non
         server_names = [
             server.name
             for server in srv_result.scalars().all()
-            if api_key is not None or not await _server_endpoint_requires_key(db, server)
+            if api_key is not None or not await server_requires_key(db, server)
         ]
 
         import json as _json
@@ -380,7 +364,7 @@ def create_mcp_router(publish_log_entry: Callable[[LogEntry], None] | None = Non
         if server is None:
             raise HTTPException(status_code=404, detail=f"Server '{server_name}' not found")
 
-        api_key_required = await _server_endpoint_requires_key(db, server)
+        api_key_required = await server_requires_key(db, server)
         api_key = await _validate_server_key(db, request, server, api_key_required)
 
         return await _handle_request(request, [server_name], [], db, api_key)
@@ -397,7 +381,7 @@ def create_mcp_router(publish_log_entry: Callable[[LogEntry], None] | None = Non
         if group is None:
             raise HTTPException(status_code=404, detail=f"Group '{group_name}' not found")
 
-        api_key_required = group.require_api_key or await _count_group_keys(db, group.id) > 0
+        api_key_required = await group_requires_key(db, group)
         api_key = await _validate_group_key(db, request, group, api_key_required)
         return await _authorized_sse_get(request, db, api_key)
 
@@ -413,7 +397,7 @@ def create_mcp_router(publish_log_entry: Callable[[LogEntry], None] | None = Non
         if server is None:
             raise HTTPException(status_code=404, detail=f"Server '{server_name}' not found")
 
-        api_key_required = await _server_endpoint_requires_key(db, server)
+        api_key_required = await server_requires_key(db, server)
         api_key = await _validate_server_key(db, request, server, api_key_required)
         return await _authorized_sse_get(request, db, api_key)
 

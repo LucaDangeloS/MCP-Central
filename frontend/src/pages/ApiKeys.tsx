@@ -7,8 +7,10 @@ import { Select } from '@/components/ui/select'
 import { Badge } from '@/components/ui/badge'
 import { Plus, Trash2, Copy, Check } from 'lucide-react'
 import { formatDate } from '@/lib/utils'
+import { useIsAdmin } from '@/store/auth'
 
 export default function ApiKeys() {
+  const isAdmin = useIsAdmin()
   const [keys, setKeys] = useState<ApiKey[]>([])
   const [groups, setGroups] = useState<Group[]>([])
   const [servers, setServers] = useState<Server[]>([])
@@ -76,7 +78,9 @@ export default function ApiKeys() {
       <div>
         <h1 className="text-xl font-bold text-zinc-900 dark:text-zinc-100">API Keys</h1>
         <p className="text-sm text-zinc-500 dark:text-zinc-400 mt-0.5">
-          Manage keys for group and single-server endpoint access
+          {isAdmin
+            ? 'Manage keys for group and single-server endpoint access'
+            : 'Your own keys. They stop working if you lose access to the group or server.'}
         </p>
       </div>
 
@@ -196,6 +200,7 @@ export default function ApiKeys() {
                     <span className="ml-3 font-sans text-zinc-400 dark:text-zinc-500">
                       Created {formatDate(k.created_at)}
                     </span>
+                    {k.owner_name && isAdmin && <span className="ml-3 font-sans">Owner {k.owner_name}</span>}
                     <span className="ml-3 font-sans">
                       Last used {k.last_used_at ? formatDate(k.last_used_at) : 'Never'}
                     </span>

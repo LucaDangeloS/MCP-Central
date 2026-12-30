@@ -173,7 +173,7 @@ export default function Dashboard() {
         </CardHeader>
         <div className="divide-y divide-zinc-200 dark:divide-zinc-800">
           {servers.length === 0 ? (
-            <p className="text-sm text-zinc-500 py-2">No servers registered yet. Upload a ZIP to get started.</p>
+            <p className="text-sm text-zinc-500 py-2">No servers to show yet.</p>
           ) : (
             servers.map((s) => (
               <div key={s.id} className="py-3 flex items-center justify-between">

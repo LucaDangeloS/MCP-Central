@@ -44,6 +44,23 @@ class Settings(BaseSettings):
     refresh_token_expire_minutes: int = Field(default=60 * 24 * 7)  # 7 days
 
     # ------------------------------------------------------------------ #
+    # Single sign-on — these take precedence over the values saved in the UI #
+    # ------------------------------------------------------------------ #
+    sso_only: bool = Field(
+        default=False, description="Turn off the password login; single sign-on is the only way in"
+    )
+    sso_issuer_url: str = Field(default="", description="OpenID Connect issuer URL")
+    sso_client_id: str = Field(default="")
+    sso_client_secret: str = Field(default="", repr=False)
+    sso_admin_groups: str = Field(
+        default="", description="Comma-separated provider groups that are always admins"
+    )
+
+    @property
+    def sso_admin_groups_list(self) -> list[str]:
+        return [item.strip() for item in self.sso_admin_groups.split(",") if item.strip()]
+
+    # ------------------------------------------------------------------ #
     # Paths                                                                #
     # ------------------------------------------------------------------ #
     data_dir: Path = Field(default=Path("/app/data"), description="Persistent data directory")

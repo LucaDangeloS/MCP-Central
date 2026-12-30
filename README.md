@@ -5,6 +5,7 @@ MCP Central is a self-hosted hub for deploying, managing, and proxying MCP serve
 ## Features
 
 - FastAPI backend with JWT admin login and API key authentication.
+- Single sign-on through OpenID Connect (such as Authentik), with roles limited to chosen groups and servers.
 - React/Vite admin UI for dashboard, servers, groups, API keys, logs, uploads, and endpoints.
 - ZIP-based MCP server deployment using a `manifest.json` package format.
 - Single-file Python MCP server creation from the browser.
@@ -82,6 +83,9 @@ Configuration is controlled through `.env`; there is only one `docker-compose.ym
 | `SECRET_KEY` | required | Secret used to sign admin JWT tokens. |
 | `ADMIN_USERNAME` | `admin` | Admin login username. |
 | `ADMIN_PASSWORD` | required | Admin login password. |
+| `SSO_ONLY` | `false` | Turns off the admin password; single sign-on is the only way in. |
+| `SSO_ISSUER_URL`, `SSO_CLIENT_ID`, `SSO_CLIENT_SECRET` | Settings page | Single sign-on connection. Take precedence over the Settings page. |
+| `SSO_ADMIN_GROUPS` | empty | Comma-separated provider groups whose members are always admins. |
 | `HUB_PORT` | `8000` | Host port mapped to the hub container's internal port `8000`. |
 | `SERVICE_URL` | request URL | Canonical externally reachable URL used in generated endpoints and examples. |
 | `DEBUG` | `false` | Enables debug logging. |
@@ -99,6 +103,12 @@ Configuration is controlled through `.env`; there is only one `docker-compose.ym
 | `HUB_CPU_LIMIT` | `2.0` | Docker resource CPU limit for the hub service. |
 
 The Compose service is named `hub`, the container is named `mcp-central`, and the container always listens internally on port `8000`.
+
+## Single Sign-On
+
+Connect an OpenID Connect provider on the **Settings** page, choose who may sign in and what they can
+see or edit, and optionally turn off the admin password with `SSO_ONLY=true`. See
+[docs/single-sign-on.md](docs/single-sign-on.md) for the Authentik setup, the roles and recovery.
 
 ## Updating Servers From Git
 

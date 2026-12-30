@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import os
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Iterator
 
 import pytest
 import pytest_asyncio
@@ -18,6 +18,7 @@ os.environ.setdefault("SECRET_KEY", "test-secret-key-that-is-long-enough-for-tes
 
 from hub.database import Base, get_db  # noqa: E402
 from hub.main import create_app  # noqa: E402
+from tests.sso import FakeProvider, running  # noqa: E402
 
 TEST_DB_URL = "sqlite+aiosqlite:///:memory:"
 
@@ -71,3 +72,10 @@ async def auth_headers(client: AsyncClient) -> dict[str, str]:
     assert resp.status_code == 200, resp.text
     token = resp.json()["access_token"]
     return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture
+def provider(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeProvider]:
+    """An identity provider that answers the hub's requests."""
+    with running(FakeProvider(), monkeypatch) as fake:
+        yield fake
