@@ -19,7 +19,7 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.shared.exceptions import McpError
 
 from hub.config import get_settings
-from hub.models.server import McpServer
+from hub.models.server import DEFAULT_TOKEN_HEADER, McpServer
 
 
 def _token_cipher() -> Fernet:
@@ -56,6 +56,7 @@ class RemoteServer:
             if server.upstream_token
             else ""
         )
+        self.token_header = server.upstream_token_header or DEFAULT_TOKEN_HEADER
 
     def redact(self, value: str) -> str:
         return value.replace(self.token, "[REDACTED]") if self.token else value
@@ -70,9 +71,15 @@ class RemoteServer:
             return {key: self._redact_values(item) for key, item in value.items()}
         return value
 
+    def _headers(self) -> dict[str, str]:
+        if not self.token:
+            return {}
+        is_default = self.token_header.lower() == DEFAULT_TOKEN_HEADER.lower()
+        return {self.token_header: f"Bearer {self.token}" if is_default else self.token}
+
     @asynccontextmanager
     async def _session(self) -> AsyncIterator[ClientSession]:
-        headers = {"Authorization": f"Bearer {self.token}"} if self.token else {}
+        headers = self._headers()
         try:
             timeout = get_settings().server_request_timeout_seconds
             async with asyncio.timeout(timeout), AsyncExitStack() as stack:

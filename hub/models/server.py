@@ -3,10 +3,19 @@
 from __future__ import annotations
 
 import enum
+import re
 from datetime import datetime
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, HttpUrl, SecretStr, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    Field,
+    HttpUrl,
+    SecretStr,
+    field_validator,
+    model_validator,
+)
 from sqlalchemy import Boolean, DateTime, Integer, String, Text, false
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -16,6 +25,23 @@ from hub.models.associations import server_groups
 from hub.models.base import TimestampMixin
 
 _NAME_PATTERN = r"^[a-z0-9][a-z0-9_-]{1,62}[a-z0-9]$"
+
+
+DEFAULT_TOKEN_HEADER = "Authorization"
+# Headers that the MCP and HTTP clients set themselves
+_RESERVED_HEADERS = {
+    "accept",
+    "accept-encoding",
+    "connection",
+    "content-length",
+    "content-type",
+    "host",
+    "last-event-id",
+    "mcp-protocol-version",
+    "mcp-session-id",
+    "transfer-encoding",
+    "user-agent",
+}
 
 
 class ServerStatus(enum.StrEnum):
@@ -66,7 +92,14 @@ class McpServer(Base, TimestampMixin):
     source_type: Mapped[str] = mapped_column(String(32), nullable=False, default="package")
     upstream_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     upstream_transport: Mapped[str | None] = mapped_column(String(32), nullable=True)
-    upstream_token: Mapped[str | None] = mapped_column(Text, nullable=True)
+    upstream_token: Mapped[str | None] = mapped_column(Text, nullable=True)  # encrypted
+    # Authorization sends "Bearer <token>"; any other header sends the token alone
+    upstream_token_header: Mapped[str] = mapped_column(
+        String(128),
+        nullable=False,
+        default=DEFAULT_TOKEN_HEADER,
+        server_default=DEFAULT_TOKEN_HEADER,
+    )
     rate_limit_rpm: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     require_api_key: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     # Codebase-backed servers refresh dependencies on every start.
@@ -110,32 +143,51 @@ class McpServer(Base, TimestampMixin):
         """IDs of the groups this server belongs to (for serialization)."""
         return [group.id for group in self.groups]
 
+    @property
+    def upstream_token_set(self) -> bool:
+        """Whether a token is saved. The token itself never leaves the hub's API."""
+        return bool(self.upstream_token)
+
 
 # ------------------------------------------------------------------ #
 # Pydantic schemas                                                     #
 # ------------------------------------------------------------------ #
 
 
+def _validate_upstream_url(url: HttpUrl) -> HttpUrl:
+    if url.username is not None or url.password is not None or url.fragment is not None:
+        raise ValueError("Use a URL without credentials or a fragment")
+    return url
+
+
+def _validate_upstream_token(token: SecretStr) -> SecretStr:
+    if any(not 33 <= ord(char) <= 126 for char in token.get_secret_value()):
+        raise ValueError("Bearer token must contain only visible ASCII characters")
+    return token
+
+
+def _validate_token_header(name: str) -> str:
+    name = name.strip()
+    if not re.fullmatch(r"[A-Za-z0-9!#$%&'*+.^_`|~-]{1,128}", name):
+        raise ValueError("Use a header name such as Authorization or X-API-Key")
+    if name.lower() in _RESERVED_HEADERS:
+        raise ValueError(f"{name} is set by the MCP connection itself; use another header")
+    return name
+
+
+UpstreamUrl = Annotated[HttpUrl, AfterValidator(_validate_upstream_url)]
+UpstreamTransport = Literal["streamable-http", "sse"]
+UpstreamToken = Annotated[SecretStr, AfterValidator(_validate_upstream_token)]
+TokenHeader = Annotated[str, AfterValidator(_validate_token_header)]
+
+
 class RemoteServerConfig(BaseModel):
-    url: HttpUrl
-    transport: Literal["streamable-http", "sse"] = "streamable-http"
-    token: SecretStr | None = None
+    url: UpstreamUrl
+    transport: UpstreamTransport = "streamable-http"
+    token: UpstreamToken | None = None
+    token_header: TokenHeader = DEFAULT_TOKEN_HEADER
     rate_limit_rpm: int = Field(default=0, ge=0, le=100_000)
     require_api_key: bool = True
-
-    @field_validator("url")
-    @classmethod
-    def validate_url(cls, url: HttpUrl) -> HttpUrl:
-        if url.username is not None or url.password is not None or url.fragment is not None:
-            raise ValueError("Use a URL without credentials or a fragment")
-        return url
-
-    @field_validator("token")
-    @classmethod
-    def validate_token(cls, token: SecretStr | None) -> SecretStr | None:
-        if token and any(not 33 <= ord(char) <= 126 for char in token.get_secret_value()):
-            raise ValueError("Bearer token must contain only visible ASCII characters")
-        return token
 
 
 class ServerCreate(BaseModel):
@@ -181,7 +233,10 @@ class ServerUpdate(BaseModel):
     git_sync: bool | None = None
     git_url: str | None = None  # "" goes back to the hub-wide address
     rate_limit_rpm: int | None = Field(default=None, ge=0, le=100_000)
-    upstream_token: SecretStr | None = None
+    upstream_url: UpstreamUrl | None = None
+    upstream_transport: UpstreamTransport | None = None
+    upstream_token: UpstreamToken | None = None  # null removes the saved token
+    upstream_token_header: TokenHeader | None = None
     require_api_key: bool | None = None
 
     @field_validator("git_url")
@@ -206,7 +261,10 @@ class ServerRead(BaseModel):
     manifest_tools: list[dict[str, Any]]
     python_version_constraint: str
     source_type: str
+    upstream_url: str | None  # only for admins, as it can contain keys
     upstream_transport: str | None
+    upstream_token_header: str
+    upstream_token_set: bool
     rate_limit_rpm: int
     require_api_key: bool
     install_on_start: bool

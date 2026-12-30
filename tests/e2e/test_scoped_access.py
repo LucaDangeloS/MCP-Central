@@ -159,6 +159,18 @@ async def test_secrets_and_hidden_groups_are_removed(
     assert admin_view.json()["data"]["env_vars"] == {"API_TOKEN": "very-secret"}
 
 
+async def test_the_address_of_a_remote_server_is_only_for_admins(
+    hub: Hub, client: AsyncClient
+) -> None:
+    address = "https://upstream.example/mcp?key=in-the-url"
+    remote = {"name": "remote-server", "remote": {"url": address}}
+    resp = await client.post("/api/v1/servers", headers=hub.admin, json=remote)
+    assert resp.json()["data"]["upstream_url"] == address
+    ana = await hub.person("ana", "user", everything="edit")
+    resp = await client.get("/api/v1/servers/remote-server", headers=ana)
+    assert resp.json()["data"]["upstream_url"] is None
+
+
 async def test_viewing_does_not_allow_changes(hub: Hub, client: AsyncClient) -> None:
     ana = await hub.person("ana", "viewer", everything="view")
     for url in ("/api/v1/servers/alpha", "/api/v1/groups/red-team"):
@@ -181,6 +193,9 @@ async def test_viewing_does_not_allow_changes(hub: Hub, client: AsyncClient) -> 
         {"git_sync": True},
         {"install_on_start": True},
         {"upstream_token": "x"},
+        {"upstream_url": "https://evil.test/mcp"},
+        {"upstream_transport": "sse"},
+        {"upstream_token_header": "X-API-Key"},
         {"group_ids": []},
         {"require_api_key": False},
         {"description": "fine", "manifest_tools": []},

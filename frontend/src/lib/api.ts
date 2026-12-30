@@ -35,7 +35,10 @@ export interface Server {
   manifest_tools: McpTool[]
   python_version_constraint: string
   source_type: 'package' | 'single_file' | 'codebase' | 'proxy'
+  upstream_url: string | null
   upstream_transport: 'streamable-http' | 'sse' | null
+  upstream_token_header: string
+  upstream_token_set: boolean
   rate_limit_rpm: number
   require_api_key: boolean
   install_on_start: boolean
@@ -312,6 +315,8 @@ export const authApi = {
 // Servers API                                                          //
 // ------------------------------------------------------------------ //
 
+export type ServerUpdate = Partial<Pick<Server, 'description' | 'entrypoint_module' | 'language' | 'launch_command' | 'launch_args' | 'env_vars' | 'disabled_tools' | 'auto_start' | 'restart_on_error' | 'group_ids' | 'git_sync' | 'rate_limit_rpm' | 'require_api_key' | 'upstream_transport' | 'upstream_token_header'>> & { upstream_url?: string; upstream_token?: string | null; git_url?: string }
+
 export const serversApi = {
   createProxy: (data: {
     name: string
@@ -321,6 +326,7 @@ export const serversApi = {
       url: string
       transport: 'streamable-http' | 'sse'
       token?: string
+      token_header?: string
       rate_limit_rpm: number
       require_api_key: boolean
     }
@@ -335,7 +341,7 @@ export const serversApi = {
   get: (name: string) => request<ApiResponse<Server>>(`/servers/${name}`),
   create: (data: { name: string; path: string; description?: string; entrypoint_module?: string; language?: Server['language']; launch_command?: string; launch_args?: string[]; auto_start?: boolean; restart_on_error?: boolean; group_ids?: number[]; env_vars?: Record<string, string> }) =>
     request<ApiResponse<Server>>('/servers', { method: 'POST', body: JSON.stringify(data) }),
-  update: (name: string, data: Partial<Pick<Server, 'description' | 'entrypoint_module' | 'language' | 'launch_command' | 'launch_args' | 'env_vars' | 'disabled_tools' | 'auto_start' | 'restart_on_error' | 'group_ids' | 'git_sync' | 'rate_limit_rpm' | 'require_api_key'>> & { upstream_token?: string | null; git_url?: string }) =>
+  update: (name: string, data: ServerUpdate) =>
     request<ApiResponse<Server>>(`/servers/${name}`, { method: 'PATCH', body: JSON.stringify(data) }),
   delete: (name: string) => request<void>(`/servers/${name}`, { method: 'DELETE' }),
   start: (name: string) => request<ApiResponse<Server>>(`/servers/${name}/start`, { method: 'POST' }),

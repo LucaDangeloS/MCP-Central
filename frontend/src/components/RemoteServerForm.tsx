@@ -7,7 +7,9 @@ import { Button } from '@/components/ui/button'
 import { Card, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
+import { TokenHeaderHint } from '@/components/UpstreamSettings'
 import { serversApi } from '@/lib/api'
+import { DEFAULT_TOKEN_HEADER } from '@/lib/upstream'
 
 const schema = z.object({
   name: z.string().regex(/^[a-z0-9][a-z0-9_-]{1,62}[a-z0-9]$/, 'Use 3–64 lowercase letters, numbers, hyphens, or underscores.'),
@@ -15,6 +17,7 @@ const schema = z.object({
   url: z.url({ protocol: /^https?$/ }),
   transport: z.enum(['streamable-http', 'sse']),
   token: z.string(),
+  token_header: z.string().trim(),
   rate_limit_rpm: z.number().int().min(0).max(100000),
   require_api_key: z.boolean(),
   auto_start: z.boolean(),
@@ -26,15 +29,15 @@ export function RemoteServerForm() {
   const { register, handleSubmit, resetField, formState: { errors, isSubmitting } } = useForm<z.infer<typeof schema>>({
     resolver: zodResolver(schema),
     defaultValues: {
-      name: '', description: '', url: '', transport: 'streamable-http', token: '',
+      name: '', description: '', url: '', transport: 'streamable-http', token: '', token_header: DEFAULT_TOKEN_HEADER,
       rate_limit_rpm: 0, require_api_key: true, auto_start: true,
     },
   })
 
-  const submit = handleSubmit(async ({ name, description, auto_start, token, ...remote }) => {
+  const submit = handleSubmit(async ({ name, description, auto_start, token, token_header, ...remote }) => {
     setError('')
     try {
-      await serversApi.createProxy({ name, description, auto_start, remote: { ...remote, token: token || undefined } })
+      await serversApi.createProxy({ name, description, auto_start, remote: { ...remote, token: token || undefined, token_header: token_header || undefined } })
       resetField('token')
       setCreated(name)
       if (auto_start) await serversApi.start(name)
@@ -70,6 +73,11 @@ export function RemoteServerForm() {
           Upstream bearer token (optional)
           <Input type="password" autoComplete="new-password" {...register('token')} />
         </label>
+        <div className="grid gap-1">
+          <label htmlFor="new-token-header">Token header</label>
+          <Input id="new-token-header" placeholder={DEFAULT_TOKEN_HEADER} {...register('token_header')} />
+          <TokenHeaderHint />
+        </div>
         <label className="grid gap-1">
           Tool calls per minute (0 for unlimited)
           <Input type="number" min={0} max={100000} required {...register('rate_limit_rpm', { valueAsNumber: true })} />

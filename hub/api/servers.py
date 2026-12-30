@@ -6,6 +6,7 @@ import asyncio
 import json
 import shutil
 from typing import Annotated, Any
+from urllib.parse import urlsplit
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
@@ -21,7 +22,14 @@ from hub.database import get_db
 from hub.git_url import detect_git_url
 from hub.models.git_sync import load_git_sync_settings
 from hub.models.group import Group
-from hub.models.server import McpServer, ServerCreate, ServerRead, ServerStatus, ServerUpdate
+from hub.models.server import (
+    DEFAULT_TOKEN_HEADER,
+    McpServer,
+    ServerCreate,
+    ServerRead,
+    ServerStatus,
+    ServerUpdate,
+)
 from hub.models.tool_call import ToolCallCount
 from hub.process.health import get_process_manager
 from hub.process.remote import encrypt_upstream_token
@@ -84,9 +92,47 @@ def _read_server(server: McpServer, access: Access) -> ServerRead:
             "can_edit": access.can_edit_server(server),
             "env_vars": dict.fromkeys(data.env_vars, "***"),
             "launch_args": [],
+            "upstream_url": None,
             "group_ids": [gid for gid in data.group_ids if access.can_view_group(gid)],
         }
     )
+
+
+def _origin(url: str) -> tuple[str, str]:
+    parts = urlsplit(url)
+    return parts.scheme, parts.netloc
+
+
+def _update_upstream(server: McpServer, payload: ServerUpdate) -> None:
+    changed = {name for name in payload.model_fields_set if name.startswith("upstream_")}
+    if not changed:
+        return
+    if server.source_type != "proxy":
+        raise HTTPException(status_code=422, detail="Upstream settings require a remote proxy")
+    if payload.upstream_url is not None:
+        url = str(payload.upstream_url)
+        # Otherwise pointing the server at another host would reveal the saved token to that host.
+        if (
+            server.upstream_token
+            and "upstream_token" not in changed
+            and _origin(url) != _origin(server.upstream_url or "")
+        ):
+            raise HTTPException(
+                status_code=422,
+                detail="The new URL is on a different host. Enter the bearer token again, "
+                "or remove it, so that the saved one is not sent there.",
+            )
+        server.upstream_url = url
+    if payload.upstream_transport is not None:
+        server.upstream_transport = payload.upstream_transport
+    if payload.upstream_token_header is not None:
+        server.upstream_token_header = payload.upstream_token_header
+    if "upstream_token" in changed:
+        server.upstream_token = (
+            encrypt_upstream_token(payload.upstream_token.get_secret_value())
+            if payload.upstream_token
+            else None
+        )
 
 
 async def _load_groups(db: AsyncSession, group_ids: list[int]) -> list[Group]:
@@ -182,6 +228,7 @@ async def create_server(
             if remote and remote.token
             else None
         ),
+        upstream_token_header=remote.token_header if remote else DEFAULT_TOKEN_HEADER,
         rate_limit_rpm=remote.rate_limit_rpm if remote else 0,
         require_api_key=remote.require_api_key if remote else False,
         install_on_start=payload.install_on_start,
@@ -258,14 +305,7 @@ async def update_server(
         server.rate_limit_rpm = payload.rate_limit_rpm
     if payload.require_api_key is not None:
         server.require_api_key = payload.require_api_key
-    if "upstream_token" in payload.model_fields_set:
-        if server.source_type != "proxy":
-            raise HTTPException(status_code=422, detail="Upstream tokens require a remote proxy")
-        server.upstream_token = (
-            encrypt_upstream_token(payload.upstream_token.get_secret_value())
-            if payload.upstream_token
-            else None
-        )
+    _update_upstream(server, payload)
     if payload.group_ids is not None:
         server.groups = await _load_groups(db, payload.group_ids)
 
