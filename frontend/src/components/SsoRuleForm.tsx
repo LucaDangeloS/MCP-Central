@@ -5,23 +5,28 @@ import { z } from 'zod'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
-import { ssoApi, type Group, type Server, type SsoGrant, type SsoRule } from '@/lib/api'
-import { grantLevel, roleHints, withGrant, type GrantLevel } from '@/lib/ssoRules'
+import { ssoApi, type AccessLevel, type Group, type Server, type SsoGrant, type SsoRule } from '@/lib/api'
+import { levelFromGroups, levelLabels, ownLevel, roleHints, withLevel } from '@/lib/ssoRules'
 
 const labelClass = 'block text-sm font-medium text-zinc-800 dark:text-zinc-200'
-const grant = z.object({ id: z.number(), can_edit: z.boolean() })
+const hintClass = 'text-xs text-zinc-500 dark:text-zinc-400'
+const level = z.enum(['none', 'view', 'edit'])
+const grant = z.object({ id: z.number(), level })
 const schema = z
   .object({
     kind: z.enum(['group', 'email']),
     value: z.string().trim().min(1, 'Enter a group name or an email address'),
     role: z.enum(['admin', 'user', 'viewer']),
-    everything: z.enum(['none', 'view', 'edit']),
+    everything: level,
     groups: z.array(grant),
     servers: z.array(grant),
   })
   .refine(
-    (rule) => rule.role === 'admin' || rule.everything !== 'none' || rule.groups.length + rule.servers.length > 0,
-    { path: ['everything'], message: 'Choose at least one group or MCP server' },
+    (rule) =>
+      rule.role === 'admin' ||
+      rule.everything !== 'none' ||
+      [...rule.groups, ...rule.servers].some((item) => item.level !== 'none'),
+    { path: ['everything'], message: 'Give access to at least one group or MCP server' },
   )
 
 export function SsoRuleForm({
@@ -57,34 +62,46 @@ export function SsoRuleForm({
     }
   })
 
-  const levels = (
-    <>
-      <option value="none">No access</option>
-      <option value="view">View</option>
-      {role === 'user' && <option value="edit">Edit</option>}
-    </>
-  )
-  const shown = (level: GrantLevel) => (role === 'viewer' && level === 'edit' ? 'view' : level)
-  const grantList = (field: 'groups' | 'servers', title: string, items: (Group | Server)[], grants: SsoGrant[]) =>
+  // Viewers cannot edit, so an Edit chosen before switching the role counts as View.
+  const shown = (value: AccessLevel): AccessLevel => (role === 'viewer' && value === 'edit' ? 'view' : value)
+  const levels = (['none', 'view', 'edit'] as const)
+    .filter((value) => role === 'user' || value !== 'edit')
+    .map((value) => <option key={value} value={value}>{levelLabels[value]}</option>)
+
+  const exceptions = <Item extends Group | Server>(
+    field: 'groups' | 'servers',
+    title: string,
+    hint: string,
+    items: Item[],
+    grants: SsoGrant[],
+    inherited: (item: Item) => AccessLevel,
+  ) =>
     items.length > 0 && (
       <fieldset className="space-y-2">
         <legend className={labelClass}>{title}</legend>
+        <p className={hintClass}>{hint}</p>
         <div className="max-h-56 space-y-1.5 overflow-y-auto pr-1">
-          {items.map((item) => (
-            <div key={item.id} className="flex items-center justify-between gap-3">
-              <span className="min-w-0 truncate text-sm text-zinc-700 dark:text-zinc-300">{item.name}</span>
-              <div className="w-36 shrink-0">
-                <Select
-                  value={shown(grantLevel(grants, item.id))}
-                  onChange={(event) => setValue(field, withGrant(grants, item.id, event.target.value as GrantLevel))}
-                  aria-label={`Access to ${field === 'groups' ? 'group' : 'server'} ${item.name}`}
-                  className="py-1.5 text-xs"
-                >
-                  {levels}
-                </Select>
+          {items.map((item) => {
+            const own = ownLevel(grants, item.id)
+            return (
+              <div key={item.id} className="flex items-center justify-between gap-3">
+                <span className="min-w-0 truncate text-sm text-zinc-700 dark:text-zinc-300">{item.name}</span>
+                <div className="w-44 shrink-0">
+                  <Select
+                    value={own === null ? '' : shown(own)}
+                    onChange={(event) =>
+                      setValue(field, withLevel(grants, item.id, (event.target.value || null) as AccessLevel | null))
+                    }
+                    aria-label={`Access to ${field === 'groups' ? 'group' : 'server'} ${item.name}`}
+                    className={own === null ? 'py-1.5 text-xs text-zinc-500 dark:text-zinc-400' : 'py-1.5 text-xs font-medium'}
+                  >
+                    <option value="">Default ({levelLabels[shown(inherited(item))]})</option>
+                    {levels}
+                  </Select>
+                </div>
               </div>
-            </div>
-          ))}
+            )
+          })}
         </div>
       </fieldset>
     )
@@ -113,23 +130,38 @@ export function SsoRuleForm({
           <option value="user">User</option>
           <option value="admin">Admin</option>
         </Select>
-        <p className="text-xs text-zinc-500 dark:text-zinc-400">{roleHints[role]}</p>
+        <p className={hintClass}>{roleHints[role]}</p>
       </div>
 
       {role !== 'admin' && (
         <>
           <div className="space-y-1.5">
-            <label htmlFor="rule-everything" className={labelClass}>All groups and servers, including future ones</label>
+            <label htmlFor="rule-everything" className={labelClass}>Default access to all groups and servers, including future ones</label>
             <Select
               id="rule-everything"
               value={shown(everything)}
-              onChange={(event) => setValue('everything', event.target.value as GrantLevel)}
+              onChange={(event) => setValue('everything', event.target.value as AccessLevel)}
             >
               {levels}
             </Select>
+            <p className={hintClass}>For example, choose View here and No access for the groups to keep private.</p>
           </div>
-          {grantList('groups', 'MCP Central groups, with every server in them', groups, groupGrants)}
-          {grantList('servers', 'Single MCP servers', servers, serverGrants)}
+          {exceptions(
+            'groups',
+            'Exceptions for groups',
+            'Applies to every server in the group. A restriction wins if a server is also in another group.',
+            groups,
+            groupGrants,
+            () => everything,
+          )}
+          {exceptions(
+            'servers',
+            'Exceptions for single servers',
+            'Takes precedence over the groups of the server.',
+            servers,
+            serverGrants,
+            (server) => levelFromGroups(everything, groupGrants, server.group_ids),
+          )}
           {errors.everything && <p role="alert" className="text-xs text-red-600 dark:text-red-400">{errors.everything.message}</p>}
         </>
       )}

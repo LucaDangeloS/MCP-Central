@@ -31,6 +31,7 @@ from hub.auth.api_keys import (
     owner_keeps_access,
     record_key_use,
     server_requires_key,
+    servers_open_to_key,
 )
 from hub.config import get_settings
 from hub.database import get_db
@@ -110,9 +111,7 @@ def create_mcp_router(publish_log_entry: Callable[[LogEntry], None] | None = Non
                 raise HTTPException(status_code=401, detail="API key required for this server")
             return None
         api_key = await _validate_raw_key(db, raw_key)
-        if api_key.server_id == server.id:
-            return api_key
-        if api_key.group_id is not None and api_key.group_id in {g.id for g in server.groups}:
+        if await servers_open_to_key(db, api_key, [server]):
             return api_key
         raise HTTPException(status_code=403, detail="API key not authorised for this server")
 
@@ -149,14 +148,8 @@ def create_mcp_router(publish_log_entry: Callable[[LogEntry], None] | None = Non
         for server in servers:
             if not await server_requires_key(db, server):
                 names.add(server.name)
-            if api_key is None:
-                continue
-            if api_key.server_id == server.id:
-                names.add(server.name)
-            if api_key.group_id is not None and api_key.group_id in {
-                g.id for g in server.groups
-            }:
-                names.add(server.name)
+        if api_key is not None:
+            names.update(server.name for server in await servers_open_to_key(db, api_key, servers))
         return sorted(names), api_key
 
     # ------------------------------------------------------------------ #
@@ -321,11 +314,12 @@ def create_mcp_router(publish_log_entry: Callable[[LogEntry], None] | None = Non
                 McpServer.groups.any(Group.id == group.id),
             )
         )
-        server_names = [
-            server.name
-            for server in srv_result.scalars().all()
-            if api_key is not None or not await server_requires_key(db, server)
-        ]
+        servers = srv_result.scalars().all()
+        if api_key is not None:
+            servers = await servers_open_to_key(db, api_key, servers)
+        else:
+            servers = [server for server in servers if not await server_requires_key(db, server)]
+        server_names = [server.name for server in servers]
 
         import json as _json
 

@@ -32,6 +32,18 @@ class Role(enum.StrEnum):
     viewer = "viewer"
 
 
+class Level(enum.StrEnum):
+    """What a rule allows on a group or server. Compare by rank, not by the text."""
+
+    none = "none"
+    view = "view"
+    edit = "edit"
+
+    @property
+    def rank(self) -> int:
+        return list(Level).index(self)
+
+
 def normalize_issuer_url(value: str) -> str:
     """Accept the issuer or its discovery address, and drop the trailing slash."""
     value = value.strip().removesuffix(_DISCOVERY_PATH).rstrip("/")
@@ -73,7 +85,7 @@ class SsoRule(Base, TimestampMixin):
     kind: Mapped[str] = mapped_column(String(8), nullable=False)  # group or email
     value: Mapped[str] = mapped_column(String(320), nullable=False)
     role: Mapped[str] = mapped_column(String(16), nullable=False)
-    # Access to every group and server, including future ones: none, view or edit
+    # Level for every group and server without a grant of its own, including future ones
     everything: Mapped[str] = mapped_column(String(8), nullable=False)
     grants: Mapped[list[SsoGrant]] = relationship(
         "SsoGrant", cascade="all, delete-orphan", lazy="selectin"
@@ -81,7 +93,7 @@ class SsoRule(Base, TimestampMixin):
 
 
 class SsoGrant(Base, TimestampMixin):
-    """One group or server that a rule gives access to."""
+    """The level a rule sets for one group or server, instead of its level for everything."""
 
     __tablename__ = "sso_grants"
 
@@ -96,7 +108,7 @@ class SsoGrant(Base, TimestampMixin):
         ForeignKey("mcp_servers.id", name="fk_sso_grants_mcp_servers", ondelete="CASCADE"),
         index=True,
     )
-    can_edit: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    level: Mapped[str] = mapped_column(String(8), nullable=False)
 
 
 class SsoUser(Base, TimestampMixin):
@@ -167,17 +179,15 @@ class SsoSettingsRead(BaseModel):
 
 
 class SsoGrantItem(BaseModel):
-    model_config = {"from_attributes": True}
-
     id: int
-    can_edit: bool = False
+    level: Level
 
 
 class SsoRuleWrite(BaseModel):
     kind: Literal["group", "email"]
     value: str = Field(..., min_length=1, max_length=320)
     role: Role
-    everything: Literal["none", "view", "edit"] = "none"
+    everything: Level = Level.none
     groups: list[SsoGrantItem] = Field(default_factory=list)
     servers: list[SsoGrantItem] = Field(default_factory=list)
 
@@ -191,13 +201,14 @@ class SsoRuleWrite(BaseModel):
         if not self.value:
             raise ValueError("Enter a group name or an email address")
         if self.role is Role.admin:
-            self.everything, self.groups, self.servers = "none", [], []
+            self.everything, self.groups, self.servers = Level.none, [], []
             return self
         if self.role is Role.viewer:
-            self.everything = "view" if self.everything == "edit" else self.everything
+            self.everything = min(self.everything, Level.view, key=lambda level: level.rank)
             for item in (*self.groups, *self.servers):
-                item.can_edit = False
-        if self.everything == "none" and not self.groups and not self.servers:
+                item.level = min(item.level, Level.view, key=lambda level: level.rank)
+        levels = [self.everything, *(item.level for item in (*self.groups, *self.servers))]
+        if all(level is Level.none for level in levels):
             raise ValueError("Choose at least one group or MCP server")
         return self
 
@@ -207,7 +218,7 @@ class SsoRuleRead(BaseModel):
     kind: str
     value: str
     role: Role
-    everything: str
+    everything: Level
     groups: list[SsoGrantItem]
     servers: list[SsoGrantItem]
 
@@ -218,14 +229,14 @@ class SsoRuleRead(BaseModel):
             kind=rule.kind,
             value=rule.value,
             role=Role(rule.role),
-            everything=rule.everything,
+            everything=Level(rule.everything),
             groups=[
-                SsoGrantItem(id=grant.group_id, can_edit=grant.can_edit)
+                SsoGrantItem(id=grant.group_id, level=Level(grant.level))
                 for grant in rule.grants
                 if grant.group_id is not None
             ],
             servers=[
-                SsoGrantItem(id=grant.server_id, can_edit=grant.can_edit)
+                SsoGrantItem(id=grant.server_id, level=Level(grant.level))
                 for grant in rule.grants
                 if grant.server_id is not None
             ],
