@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import secrets
+from collections.abc import Iterable
 from datetime import UTC, datetime
 from typing import Annotated
 
@@ -86,6 +87,24 @@ async def owner_keeps_access(db: AsyncSession, key: ApiKey) -> bool:
         return access.can_view_group(key.group_id)
     server = await db.get(McpServer, key.server_id) if key.server_id is not None else None
     return server is not None and access.can_view_server(server)
+
+
+async def servers_open_to_key(
+    db: AsyncSession, key: ApiKey, servers: Iterable[McpServer]
+) -> list[McpServer]:
+    """Servers the key reaches. A group key skips those its owner may not see."""
+    in_scope = [
+        server
+        for server in servers
+        if key.server_id == server.id
+        or (key.group_id is not None and key.group_id in server.group_ids)
+    ]
+    if key.owner is None:
+        return in_scope
+    access = await access_for_user(db, key.owner, await load_sso_config(db))
+    if access is None:
+        return []
+    return [server for server in in_scope if access.can_view_server(server)]
 
 
 async def delete_personal_key(db: AsyncSession, key: ApiKey) -> None:

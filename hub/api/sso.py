@@ -210,8 +210,8 @@ async def _fill_rule(db: AsyncSession, rule: SsoRule, payload: SsoRuleWrite) -> 
             detail=f"There is already a rule for {payload.value}",
         )
     # The last entry wins if an ID is listed twice.
-    groups = {item.id: item.can_edit for item in payload.groups}
-    servers = {item.id: item.can_edit for item in payload.servers}
+    groups = {item.id: item.level.value for item in payload.groups}
+    servers = {item.id: item.level.value for item in payload.servers}
     known_groups = set(await db.scalars(select(Group.id).where(Group.id.in_(groups))))
     known_servers = set(await db.scalars(select(McpServer.id).where(McpServer.id.in_(servers))))
     if known_groups != groups.keys() or known_servers != servers.keys():
@@ -222,9 +222,9 @@ async def _fill_rule(db: AsyncSession, rule: SsoRule, payload: SsoRuleWrite) -> 
     rule.kind = payload.kind
     rule.value = payload.value
     rule.role = payload.role.value
-    rule.everything = payload.everything
-    rule.grants = [SsoGrant(group_id=gid, can_edit=edit) for gid, edit in groups.items()] + [
-        SsoGrant(server_id=sid, can_edit=edit) for sid, edit in servers.items()
+    rule.everything = payload.everything.value
+    rule.grants = [SsoGrant(group_id=gid, level=level) for gid, level in groups.items()] + [
+        SsoGrant(server_id=sid, level=level) for sid, level in servers.items()
     ]
     db.add(rule)
     await db.flush()

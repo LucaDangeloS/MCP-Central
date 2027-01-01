@@ -123,8 +123,8 @@ async def test_lists_only_show_the_scope(hub: Hub, client: AsyncClient) -> None:
     ana = await hub.person(
         "ana",
         "viewer",
-        groups=[{"id": hub.groups["red-team"]}],
-        servers=[{"id": hub.servers["gamma"]}],
+        groups=[{"id": hub.groups["red-team"], "level": "view"}],
+        servers=[{"id": hub.servers["gamma"], "level": "view"}],
     )
     servers = (await client.get("/api/v1/servers", headers=ana)).json()
     assert {item["name"] for item in servers["data"]} == {"alpha", "gamma"}
@@ -139,10 +139,33 @@ async def test_lists_only_show_the_scope(hub: Hub, client: AsyncClient) -> None:
         assert (await client.patch(hidden, headers=ana, json={})).status_code == 404
 
 
+async def test_everything_except_one_group(hub: Hub, client: AsyncClient) -> None:
+    ana = await hub.person(
+        "ana",
+        "viewer",
+        everything="view",
+        groups=[{"id": hub.groups["blue-team"], "level": "none"}],
+    )
+    servers = (await client.get("/api/v1/servers", headers=ana)).json()
+    assert {item["name"] for item in servers["data"]} == {"alpha", "gamma"}
+    groups = (await client.get("/api/v1/groups", headers=ana)).json()
+    assert [item["name"] for item in groups["data"]] == ["red-team"]
+    for hidden in ("/api/v1/servers/beta", "/api/v1/groups/blue-team"):
+        assert (await client.get(hidden, headers=ana)).status_code == 404
+    new = {"name": "delta", "path": "delta"}
+    await client.post("/api/v1/servers", headers=hub.admin, json=new)
+    assert (await client.get("/api/v1/servers/delta", headers=ana)).status_code == 200
+    rule = (await client.get("/api/v1/sso/rules", headers=hub.admin)).json()["data"][0]
+    assert rule["everything"] == "view"
+    assert rule["groups"] == [{"id": hub.groups["blue-team"], "level": "none"}]
+
+
 async def test_secrets_and_hidden_groups_are_removed(
     hub: Hub, client: AsyncClient
 ) -> None:
-    ana = await hub.person("ana", "user", servers=[{"id": hub.servers["alpha"], "can_edit": True}])
+    ana = await hub.person(
+        "ana", "user", servers=[{"id": hub.servers["alpha"], "level": "edit"}]
+    )
     for resp in (
         await client.get("/api/v1/servers", headers=ana),
         await client.get("/api/v1/servers/alpha", headers=ana),
@@ -212,7 +235,9 @@ async def test_editors_cannot_change_code_secrets_or_access(
 
 
 async def test_editors_cannot_open_a_group(hub: Hub, client: AsyncClient) -> None:
-    ana = await hub.person("ana", "user", groups=[{"id": hub.groups["red-team"], "can_edit": True}])
+    ana = await hub.person(
+        "ana", "user", groups=[{"id": hub.groups["red-team"], "level": "edit"}]
+    )
     url = "/api/v1/groups/red-team"
     resp = await client.patch(url, headers=ana, json={"require_api_key": False})
     assert resp.status_code == 403
@@ -228,7 +253,9 @@ class TestLogs:
             db_session.add(LogEntry(server_name=name, message=name, raw=name, level="error"))
             db_session.add(ToolCallCount(server_name=name, tool_name="search", call_count=3))
         await db_session.commit()
-        ana = await hub.person("ana", "viewer", groups=[{"id": hub.groups["red-team"]}])
+        ana = await hub.person(
+            "ana", "viewer", groups=[{"id": hub.groups["red-team"], "level": "view"}]
+        )
         entries = (await client.get("/api/v1/logs", headers=ana)).json()
         assert [entry["server_name"] for entry in entries["data"]] == ["alpha"]
         assert entries["meta"]["total"] == 1
@@ -248,7 +275,9 @@ class TestLogs:
         db_session: AsyncSession,
         monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        ana = await hub.person("ana", "viewer", groups=[{"id": hub.groups["red-team"]}])
+        ana = await hub.person(
+            "ana", "viewer", groups=[{"id": hub.groups["red-team"], "level": "view"}]
+        )
         token = ana["Authorization"].removeprefix("Bearer ")
         stream = (await logs.stream_logs(token, db_session)).body_iterator
 
@@ -316,7 +345,7 @@ class TestApiKeys:
         alpha = hub.servers["alpha"]
         admin_key = (await self._key(client, hub.admin, server_id=alpha)).json()["data"]
         assert admin_key["owner_name"] is None
-        ana = await hub.person("ana", "user", servers=[{"id": alpha}])
+        ana = await hub.person("ana", "user", servers=[{"id": alpha, "level": "view"}])
         assert (await self._key(client, ana, server_id=hub.servers["beta"])).status_code == 404
         resp = await self._key(client, ana, server_id=alpha)
         assert resp.status_code == 201
@@ -338,7 +367,9 @@ class TestApiKeys:
         self, hub: Hub, client: AsyncClient
     ) -> None:
         gamma = hub.servers["gamma"]
-        ana = await hub.person("ana", "user", servers=[{"id": gamma, "can_edit": True}])
+        ana = await hub.person(
+        "ana", "user", servers=[{"id": gamma, "level": "edit"}]
+    )
         key = (await self._key(client, ana, server_id=gamma)).json()["data"]
         await client.delete(f"/api/v1/keys/{key['id']}", headers=ana)
         resp = await client.post(
@@ -346,10 +377,55 @@ class TestApiKeys:
         )
         assert resp.status_code == 401
 
+    async def test_a_group_key_does_not_reach_a_restricted_server(
+        self, hub: Hub, client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """`alpha` is also in the restricted group, `gamma` only in the allowed one."""
+        red, blue = hub.groups["red-team"], hub.groups["blue-team"]
+        for name, groups in (("alpha", [red, blue]), ("gamma", [red])):
+            url = f"/api/v1/servers/{name}"
+            await client.patch(url, headers=hub.admin, json={"group_ids": groups})
+        admin_key = (await self._key(client, hub.admin, group_id=red)).json()["data"]
+        ana = await hub.person(
+            "ana", "user", everything="view", groups=[{"id": blue, "level": "none"}]
+        )
+        own_key = (await self._key(client, ana, group_id=red)).json()["data"]
+
+        class Tools:
+            def __init__(self) -> None:
+                self._tool_registry = {name: [{"name": "run"}] for name in hub.servers}
+
+            def get_all_namespaced_tools(
+                self, group_server_names: list[str], hidden_tools: list[str]
+            ) -> list[dict[str, str]]:
+                return [{"name": name} for name in sorted(group_server_names)]
+
+        manager = type("Manager", (), {"_mcp_router": Tools()})()
+        monkeypatch.setattr("hub.mcp.proxy.get_process_manager", lambda: manager)
+
+        async def reached(path: str, key: dict[str, Any]) -> list[str] | int:
+            resp = await client.post(
+                path,
+                headers={"Authorization": f"Bearer {key['plaintext_key']}"},
+                json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+            )
+            if resp.status_code != 200:
+                return resp.status_code
+            return [tool["name"] for tool in resp.json()["result"]["tools"]]
+
+        assert await reached("/mcp/red-team", admin_key) == ["alpha", "gamma"]
+        assert await reached("/mcp/red-team", own_key) == ["gamma"]
+        # `beta` needs no key at all, so rules cannot keep anyone from it here.
+        assert await reached("/mcp", admin_key) == ["alpha", "beta", "gamma"]
+        assert await reached("/mcp", own_key) == ["beta", "gamma"]
+        assert await reached("/mcp/server/alpha", admin_key) == ["alpha"]
+        assert await reached("/mcp/server/alpha", own_key) == 403
+        assert await reached("/mcp/server/gamma", own_key) == ["gamma"]
+
     async def test_a_key_dies_with_its_owners_access(self, hub: Hub, client: AsyncClient) -> None:
         alpha = hub.servers["alpha"]
         await self._key(client, hub.admin, server_id=alpha)
-        ana = await hub.person("ana", "user", servers=[{"id": alpha}])
+        ana = await hub.person("ana", "user", servers=[{"id": alpha, "level": "view"}])
         key = (await self._key(client, ana, server_id=alpha)).json()["data"]["plaintext_key"]
         me = (await client.get("/api/v1/auth/me", headers=ana)).json()["data"]["user_id"]
         rule = (await client.get("/api/v1/sso/rules", headers=hub.admin)).json()["data"][0]
@@ -368,7 +444,7 @@ class TestApiKeys:
         await client.patch(user_url, headers=hub.admin, json={"blocked": False})
         await expect(200)
         for change in (
-            {**rule, "servers": [{"id": hub.servers["beta"]}]},
+            {**rule, "servers": [{"id": hub.servers["beta"], "level": "view"}]},
             {**rule, "role": "viewer"},
         ):
             resp = await client.put(rule_url, headers=hub.admin, json=change)

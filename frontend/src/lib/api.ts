@@ -186,16 +186,18 @@ export interface SsoCheckResult {
   detail: string
 }
 
+export type AccessLevel = 'none' | 'view' | 'edit'
+
 export interface SsoGrant {
   id: number
-  can_edit: boolean
+  level: AccessLevel
 }
 
 export interface SsoRuleInput {
   kind: 'group' | 'email'
   value: string
   role: Role
-  everything: 'none' | 'view' | 'edit'
+  everything: AccessLevel
   groups: SsoGrant[]
   servers: SsoGrant[]
 }

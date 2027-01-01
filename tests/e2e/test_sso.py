@@ -315,7 +315,8 @@ class TestSettings:
         rule = {"kind": "group", "value": "staff", "role": "admin"}
         resp = await client.post("/api/v1/sso/rules", headers=auth_headers, json=rule)
         assert resp.status_code == 409
-        rule = {"kind": "group", "value": "new", "role": "user", "servers": [{"id": 99}]}
+        unknown = [{"id": 99, "level": "view"}]
+        rule = {"kind": "group", "value": "new", "role": "user", "servers": unknown}
         resp = await client.post("/api/v1/sso/rules", headers=auth_headers, json=rule)
         assert resp.status_code == 404
         rules = (await client.get("/api/v1/sso/rules", headers=auth_headers)).json()["data"]

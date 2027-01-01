@@ -49,7 +49,7 @@ export function SsoRules({ onChanged }: { onChanged: () => void }) {
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Who may sign in</CardTitle>
+        <CardTitle>Access rules</CardTitle>
         {editing === null && (
           <Button size="sm" variant="secondary" onClick={() => setEditing('new')}>
             <Plus size={14} aria-hidden="true" /> Add rule
@@ -58,7 +58,8 @@ export function SsoRules({ onChanged }: { onChanged: () => void }) {
       </CardHeader>
       <div className="space-y-4">
         <p className="text-sm text-zinc-500 dark:text-zinc-400">
-          Only people who match a rule can sign in with single sign-on. If several rules match, their access adds up.
+          Who can sign in with single sign-on, and what they can see or edit. People who match no rule cannot sign in.
+          If several rules match, their access adds up, so a restriction only limits its own rule.
         </p>
         {error && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{error}</p>}
         {editing !== null && (
