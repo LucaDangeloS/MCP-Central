@@ -5,9 +5,25 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Select } from '@/components/ui/select'
 import { Badge } from '@/components/ui/badge'
+import { GroupChip } from '@/components/GroupChip'
 import { Plus, Trash2, Copy, Check } from 'lucide-react'
 import { formatDate } from '@/lib/utils'
 import { useIsAdmin } from '@/store/auth'
+
+function KeyScope({ apiKey, groups, servers }: { apiKey: ApiKey; groups: Group[]; servers: Server[] }) {
+  if (apiKey.group_id === null) {
+    const server = servers.find((s) => s.id === apiKey.server_id)
+    return <Badge variant="default">server: {server?.name ?? apiKey.server_id}</Badge>
+  }
+  const group = groups.find((g) => g.id === apiKey.group_id)
+  if (!group) return <Badge variant="default">group: {apiKey.group_id}</Badge>
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      <span className="text-xs text-zinc-500">Group</span>
+      <GroupChip group={group} />
+    </span>
+  )
+}
 
 export default function ApiKeys() {
   const isAdmin = useIsAdmin()
@@ -187,13 +203,9 @@ export default function ApiKeys() {
             {keys.map((k) => (
               <div key={k.id} className="py-3 flex items-center justify-between gap-4">
                 <div className="min-w-0">
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <span className="text-sm font-medium text-zinc-900 dark:text-zinc-100">{k.label}</span>
-                    <Badge variant="default">
-                      {k.group_id !== null
-                        ? `group: ${groups.find((g) => g.id === k.group_id)?.name ?? k.group_id}`
-                        : `server: ${servers.find((s) => s.id === k.server_id)?.name ?? k.server_id}`}
-                    </Badge>
+                    <KeyScope apiKey={k} groups={groups} servers={servers} />
                   </div>
                   <div className="text-xs text-zinc-400 dark:text-zinc-500 mt-0.5 font-mono">
                     {k.key_prefix}{'*'.repeat(8)}
