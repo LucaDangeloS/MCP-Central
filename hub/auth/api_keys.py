@@ -11,13 +11,12 @@ from typing import Annotated
 import structlog
 from fastapi import Depends, HTTPException, Security, status
 from fastapi.security import APIKeyHeader
-from sqlalchemy import func, or_, select, update
+from sqlalchemy import or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from hub.auth.sso import access_for_user, load_sso_config
 from hub.database import get_db
 from hub.models.api_key import ApiKey
-from hub.models.group import Group
 from hub.models.server import McpServer
 from hub.models.sso import Role
 
@@ -56,26 +55,6 @@ async def record_key_use(db: AsyncSession, key: ApiKey | None) -> None:
     )
 
 
-async def group_requires_key(db: AsyncSession, group: Group) -> bool:
-    """A group endpoint is public until it is protected or has a key assigned."""
-    if group.require_api_key:
-        return True
-    keys = select(func.count()).select_from(ApiKey).where(ApiKey.group_id == group.id)
-    return (await db.scalar(keys) or 0) > 0
-
-
-async def server_requires_key(db: AsyncSession, server: McpServer) -> bool:
-    if server.require_api_key:
-        return True
-    keys = select(func.count()).select_from(ApiKey).where(ApiKey.server_id == server.id)
-    if await db.scalar(keys):
-        return True
-    for group in server.groups:
-        if await group_requires_key(db, group):
-            return True
-    return False
-
-
 async def owner_keeps_access(db: AsyncSession, key: ApiKey) -> bool:
     """A personal key works only while its owner could still create it."""
     if key.owner is None:
@@ -105,19 +84,6 @@ async def servers_open_to_key(
     if access is None:
         return []
     return [server for server in in_scope if access.can_view_server(server)]
-
-
-async def delete_personal_key(db: AsyncSession, key: ApiKey) -> None:
-    """Delete a key without opening its endpoint, which is public once no key is left."""
-    if key.group_id is not None:
-        group = await db.get(Group, key.group_id)
-        if group is not None:
-            group.require_api_key = True
-    if key.server_id is not None:
-        server = await db.get(McpServer, key.server_id)
-        if server is not None:
-            server.require_api_key = True
-    await db.delete(key)
 
 
 async def verify_api_key(

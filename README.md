@@ -36,6 +36,16 @@ Limits reset on process restart and are enforced in one-minute windows.
 **Logs** records each call's tool, outcome and duration, never its response. The upstream bearer token is
 encrypted using the hub's `SECRET_KEY`, so changing that key requires re-entering the token.
 
+## API keys
+
+A server or group needs an API key when **Require API key** is on in its settings, or as soon as a key
+is created for it. When its last key is deleted, the setting from before applies again, so it becomes
+public if the setting was off. A server also needs a key while one of its groups does.
+
+Whatever needs a key is marked **API key required** in the UI. It is left out of
+`/.well-known/mcp-central.json` and the tools of `/mcp`, unless the request carries a key that opens it
+(`Authorization: Bearer`, followed by the key).
+
 ## Quick Start
 
 1. Copy the example environment file:

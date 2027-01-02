@@ -62,7 +62,7 @@ export default function Endpoints() {
               <div key={g.id}>
                 <div className="flex items-center gap-2 mb-1.5">
                   <span className="text-sm text-zinc-800 dark:text-zinc-200 font-medium">{g.name}</span>
-                  {g.require_api_key && <Badge variant="warning">API key required</Badge>}
+                  {g.api_key_required && <Badge variant="warning">API key required</Badge>}
                 </div>
                 <EndpointRow url={`${serviceUrl}/mcp/${g.name}`} onCopy={copy} copied={copied} />
                 <p className="mt-1 text-xs text-zinc-500">
@@ -87,7 +87,7 @@ export default function Endpoints() {
                 <div className="flex items-center gap-2 mb-1.5">
                   <span className="text-sm text-zinc-800 dark:text-zinc-200 font-medium">{s.name}</span>
                   <StatusBadge status={s.status} />
-                  {s.require_api_key && <Badge variant="warning">API key required</Badge>}
+                  {s.api_key_required && <Badge variant="warning">API key required</Badge>}
                 </div>
                 <EndpointRow url={`${serviceUrl}/mcp/server/${s.name}`} onCopy={copy} copied={copied} />
                 <p className="mt-1 text-xs text-zinc-500">

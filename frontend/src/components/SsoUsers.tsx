@@ -41,7 +41,7 @@ export function SsoUsers() {
   }
 
   const remove = (user: SsoUser) => {
-    if (!confirm(`Delete '${user.username}' and their API keys? They can sign in again while a rule matches; block them to keep them out.`)) return
+    if (!confirm(`Delete '${user.username}' and their API keys? They can sign in again while a rule matches; block them to keep them out. Groups and servers left without any key become public, unless they are set to require one.`)) return
     void run(() => ssoApi.deleteUser(user.id))
   }
 

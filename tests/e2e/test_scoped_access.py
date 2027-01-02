@@ -363,19 +363,26 @@ class TestApiKeys:
         for scope in ({"server_id": hub.servers["gamma"]}, {"group_id": hub.groups["red-team"]}):
             assert (await self._key(client, ana, **scope)).status_code == 409
 
-    async def test_revoking_the_last_key_does_not_open_the_endpoint(
+    async def test_deleting_the_last_personal_key_restores_the_setting(
         self, hub: Hub, client: AsyncClient
     ) -> None:
         gamma = hub.servers["gamma"]
-        ana = await hub.person(
-        "ana", "user", servers=[{"id": gamma, "level": "edit"}]
-    )
+        scope = {"servers": [{"id": gamma, "level": "edit"}]}
+        ana = await hub.person("ana", "user", **scope)
+        me = (await client.get("/api/v1/auth/me", headers=ana)).json()["data"]["user_id"]
+
+        async def required() -> bool:
+            resp = await client.get("/api/v1/servers/gamma", headers=hub.admin)
+            return bool(resp.json()["data"]["api_key_required"])
+
         key = (await self._key(client, ana, server_id=gamma)).json()["data"]
+        assert await required()
         await client.delete(f"/api/v1/keys/{key['id']}", headers=ana)
-        resp = await client.post(
-            "/mcp/server/gamma", json={"jsonrpc": "2.0", "id": 1, "method": "ping"}
-        )
-        assert resp.status_code == 401
+        assert not await required()
+        await self._key(client, ana, server_id=gamma)
+        assert await required()
+        await client.delete(f"/api/v1/sso/users/{me}", headers=hub.admin)
+        assert not await required()
 
     async def test_a_group_key_does_not_reach_a_restricted_server(
         self, hub: Hub, client: AsyncClient, monkeypatch: pytest.MonkeyPatch

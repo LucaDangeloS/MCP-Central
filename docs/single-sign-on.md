@@ -60,8 +60,8 @@ only a few groups, leave the default at **No access** and set those groups to **
   cannot change their own address in Authentik.
 
 These rules cover the web UI, its API and personal API keys. An MCP endpoint that needs no API key
-stays open to everyone, so turn on **Require API key** for groups you restrict. Also,
-`/.well-known/mcp-central.json` still lists every server without signing in.
+stays open to everyone, so turn on **Require API key** for groups you restrict. This also removes
+them from `/.well-known/mcp-central.json` for anyone without a key that opens them.
 
 ## Turning off the admin password
 

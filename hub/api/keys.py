@@ -12,12 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from hub.api.responses import ok, paginated
 from hub.auth.access import Access
 from hub.auth.admin import get_access
-from hub.auth.api_keys import (
-    delete_personal_key,
-    generate_api_key,
-    group_requires_key,
-    server_requires_key,
-)
+from hub.auth.api_keys import generate_api_key
 from hub.database import get_db
 from hub.models.api_key import ApiKey, ApiKeyCreate, ApiKeyCreated, ApiKeyRead
 from hub.models.group import Group
@@ -81,7 +76,7 @@ async def create_key(
         if group is None or not access.can_view_group(group.id):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Group not found")
         may_protect = access.can_edit_group(group.id)
-        protected = await group_requires_key(db, group)
+        protected = group.api_key_required
     else:
         server = await db.get(McpServer, payload.server_id)
         if server is None or not access.can_view_server(server):
@@ -89,7 +84,7 @@ async def create_key(
                 status_code=status.HTTP_404_NOT_FOUND, detail="MCP server not found"
             )
         may_protect = access.can_edit_server(server)
-        protected = await server_requires_key(db, server)
+        protected = server.api_key_required
     # The first key makes a public endpoint private, which would cut off everyone else.
     if not protected and not may_protect:
         raise HTTPException(
@@ -147,8 +142,5 @@ async def revoke_key(
     if api_key is None or not (access.is_admin or api_key.owner_id == access.user_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="API key not found")
 
-    if access.is_admin:
-        await db.delete(api_key)
-    else:
-        await delete_personal_key(db, api_key)
+    await db.delete(api_key)
     logger.info("api_key_revoked", key_id=key_id, label=api_key.label)
