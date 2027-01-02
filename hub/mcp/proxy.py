@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 import traceback
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterable, Sequence
 from time import monotonic, perf_counter
 from typing import Any
 from urllib.parse import urlparse
@@ -22,19 +22,18 @@ from urllib.parse import urlparse
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from hub.auth.api_keys import (
-    group_requires_key,
     hash_key,
     owner_keeps_access,
     record_key_use,
-    server_requires_key,
     servers_open_to_key,
 )
 from hub.config import get_settings
 from hub.database import get_db
+from hub.mcp.namespace import namespace_tool_name
 from hub.mcp.router import McpRouter, _jsonrpc_error
 from hub.models.api_key import ApiKey
 from hub.models.group import Group
@@ -49,10 +48,12 @@ _MCP_PROTOCOL_VERSION = "2025-03-26"
 
 
 def create_mcp_discovery_router() -> APIRouter:
-    """Factory for public, unauthenticated discovery endpoints."""
+    """Factory for discovery endpoints, which work without signing in."""
     router = APIRouter(tags=["mcp-discovery"])
 
-    @router.get("/.well-known/mcp-central.json", summary="Public MCP Central discovery")
+    @router.get(
+        "/.well-known/mcp-central.json", summary="Public endpoints, plus those an API key opens"
+    )
     async def well_known_discovery(
         request: Request,
         db: AsyncSession = Depends(get_db),
@@ -74,14 +75,6 @@ def create_mcp_router(publish_log_entry: Callable[[LogEntry], None] | None = Non
         if not hasattr(pm, "_mcp_router"):
             pm._mcp_router = McpRouter(pm)
         return pm._mcp_router
-
-    async def _validate_raw_key(db: AsyncSession, raw_key: str) -> ApiKey:
-        key_hash = hash_key(raw_key)
-        key_result = await db.execute(select(ApiKey).where(ApiKey.key_hash == key_hash))
-        api_key = key_result.scalar_one_or_none()
-        if api_key is None or not await owner_keeps_access(db, api_key):
-            raise HTTPException(status_code=401, detail="Invalid or revoked API key")
-        return api_key
 
     async def _validate_group_key(
         db: AsyncSession,
@@ -133,25 +126,6 @@ def create_mcp_router(publish_log_entry: Callable[[LogEntry], None] | None = Non
         rate_counts[key] = count + 1
         return True
 
-    async def _public_or_authorized_server_names(
-        db: AsyncSession,
-        request: Request,
-    ) -> tuple[list[str], ApiKey | None]:
-        raw_key = _extract_api_key(request)
-        api_key: ApiKey | None = None
-        if raw_key is not None:
-            api_key = await _validate_raw_key(db, raw_key)
-
-        result = await db.execute(select(McpServer))
-        servers = result.scalars().all()
-        names: set[str] = set()
-        for server in servers:
-            if not await server_requires_key(db, server):
-                names.add(server.name)
-        if api_key is not None:
-            names.update(server.name for server in await servers_open_to_key(db, api_key, servers))
-        return sorted(names), api_key
-
     # ------------------------------------------------------------------ #
     # Shared JSON-RPC dispatch logic                                        #
     # ------------------------------------------------------------------ #
@@ -179,8 +153,6 @@ def create_mcp_router(publish_log_entry: Callable[[LogEntry], None] | None = Non
             # Merge per-server disabled_tools (stored un-namespaced) into the
             # hidden_tools set, converting each to its namespaced form.
             all_hidden = list(hidden_tools)
-            from hub.mcp.namespace import namespace_tool_name
-
             scope = (
                 server_names if server_names is not None else list(mcp_router._tool_registry.keys())
             )
@@ -272,7 +244,11 @@ def create_mcp_router(publish_log_entry: Callable[[LogEntry], None] | None = Non
         db: AsyncSession = Depends(get_db),
     ) -> Response:
         _validate_origin(request)
-        server_names, api_key = await _public_or_authorized_server_names(db, request)
+        raw_key = _extract_api_key(request)
+        api_key = await _validate_raw_key(db, raw_key) if raw_key is not None else None
+        result = await db.execute(select(McpServer))
+        servers = await _listed_servers(db, result.scalars().all(), api_key)
+        server_names = sorted(server.name for server in servers)
         return await _handle_request(request, server_names, [], db, api_key)
 
     @router.get("", summary="Unified MCP SSE stream")
@@ -305,7 +281,7 @@ def create_mcp_router(publish_log_entry: Callable[[LogEntry], None] | None = Non
         if group is None:
             raise HTTPException(status_code=404, detail=f"Group '{group_name}' not found")
 
-        api_key_required = await group_requires_key(db, group)
+        api_key_required = group.api_key_required
         api_key = await _validate_group_key(db, request, group, api_key_required)
 
         # Get server names in this group
@@ -314,11 +290,7 @@ def create_mcp_router(publish_log_entry: Callable[[LogEntry], None] | None = Non
                 McpServer.groups.any(Group.id == group.id),
             )
         )
-        servers = srv_result.scalars().all()
-        if api_key is not None:
-            servers = await servers_open_to_key(db, api_key, servers)
-        else:
-            servers = [server for server in servers if not await server_requires_key(db, server)]
+        servers = await _group_endpoint_servers(db, srv_result.scalars().all(), api_key)
         server_names = [server.name for server in servers]
 
         import json as _json
@@ -347,7 +319,7 @@ def create_mcp_router(publish_log_entry: Callable[[LogEntry], None] | None = Non
         if server is None:
             raise HTTPException(status_code=404, detail=f"Server '{server_name}' not found")
 
-        api_key_required = await server_requires_key(db, server)
+        api_key_required = server.api_key_required
         api_key = await _validate_server_key(db, request, server, api_key_required)
 
         return await _handle_request(request, [server_name], [], db, api_key)
@@ -364,7 +336,7 @@ def create_mcp_router(publish_log_entry: Callable[[LogEntry], None] | None = Non
         if group is None:
             raise HTTPException(status_code=404, detail=f"Group '{group_name}' not found")
 
-        api_key_required = await group_requires_key(db, group)
+        api_key_required = group.api_key_required
         api_key = await _validate_group_key(db, request, group, api_key_required)
         return await _authorized_sse_get(request, db, api_key)
 
@@ -380,7 +352,7 @@ def create_mcp_router(publish_log_entry: Callable[[LogEntry], None] | None = Non
         if server is None:
             raise HTTPException(status_code=404, detail=f"Server '{server_name}' not found")
 
-        api_key_required = await server_requires_key(db, server)
+        api_key_required = server.api_key_required
         api_key = await _validate_server_key(db, request, server, api_key_required)
         return await _authorized_sse_get(request, db, api_key)
 
@@ -457,6 +429,32 @@ def create_mcp_router(publish_log_entry: Callable[[LogEntry], None] | None = Non
     return router
 
 
+async def _validate_raw_key(db: AsyncSession, raw_key: str) -> ApiKey:
+    key_hash = hash_key(raw_key)
+    key_result = await db.execute(select(ApiKey).where(ApiKey.key_hash == key_hash))
+    api_key = key_result.scalar_one_or_none()
+    if api_key is None or not await owner_keeps_access(db, api_key):
+        raise HTTPException(status_code=401, detail="Invalid or revoked API key")
+    return api_key
+
+
+async def _group_endpoint_servers(
+    db: AsyncSession, servers: Iterable[McpServer], api_key: ApiKey | None
+) -> list[McpServer]:
+    """Servers of a group that its endpoint offers. The key, if any, must be for that group."""
+    if api_key is not None:
+        return await servers_open_to_key(db, api_key, servers)
+    return [server for server in servers if not server.api_key_required]
+
+
+async def _listed_servers(
+    db: AsyncSession, servers: Sequence[McpServer], api_key: ApiKey | None
+) -> list[McpServer]:
+    """Servers that need no key, plus those the key opens."""
+    opened = await servers_open_to_key(db, api_key, servers) if api_key is not None else []
+    return [server for server in servers if not server.api_key_required or server in opened]
+
+
 def _client_accepts_sse(request: Request) -> bool:
     accept = request.headers.get("accept", "")
     return _CONTENT_TYPE_SSE in accept.lower()
@@ -514,71 +512,59 @@ def _extract_api_key(request: Request) -> str | None:
 
 
 async def _build_discovery_document(request: Request, db: AsyncSession) -> dict[str, Any]:
-    """Return a public capability document designed for agent bootstrapping."""
+    """Return a capability document designed for agent bootstrapping.
+
+    Whatever needs an API key is left out unless the request carries one that opens it.
+    """
+    raw_key = _extract_api_key(request)
+    api_key = await _validate_raw_key(db, raw_key) if raw_key is not None else None
     base_url = _external_base_url(request)
     mcp_router = _try_get_registered_mcp_router()
-    server_result = await db.execute(select(McpServer))
-    servers = server_result.scalars().all()
-    group_result = await db.execute(select(Group))
-    groups = group_result.scalars().all()
+    all_servers = (await db.execute(select(McpServer))).scalars().all()
+    servers = await _listed_servers(db, all_servers, api_key)
+    key_group_id = api_key.group_id if api_key is not None else None
+    groups = [
+        group
+        for group in (await db.execute(select(Group))).scalars().all()
+        if not group.api_key_required or group.id == key_group_id
+    ]
+    listed_group_ids = {group.id for group in groups}
 
-    group_key_counts = await _key_counts_by_scope(db, ApiKey.group_id)
-    server_key_counts = await _key_counts_by_scope(db, ApiKey.server_id)
+    server_entries: list[dict[str, Any]] = [
+        {
+            "name": server.name,
+            "description": server.description,
+            "status": server.status,
+            "groups": [group.name for group in server.groups if group.id in listed_group_ids],
+            "endpoint": f"{base_url}/mcp/server/{server.name}",
+            "auth_required": server.api_key_required,
+            "auth_reason": _server_auth_reason(server),
+            "tools": _tools_for_discovery(mcp_router, [server], []),
+        }
+        for server in servers
+    ]
 
-    server_entries: list[dict[str, Any]] = []
-    for server in servers:
-        server_group_list = list(server.groups)
-        auth_required = _server_auth_required_from_counts(
-            server=server,
-            groups=server_group_list,
-            group_key_counts=group_key_counts,
-            server_key_counts=server_key_counts,
+    group_entries: list[dict[str, Any]] = []
+    for group in groups:
+        group_servers = await _group_endpoint_servers(
+            db,
+            [server for server in all_servers if group.id in server.group_ids],
+            api_key if group.id == key_group_id else None,
         )
-        server_entries.append(
+        prefixes = tuple(namespace_tool_name(server.name, "") for server in group_servers)
+        hidden_tools = _parse_json_list(group.hidden_tools)
+        group_entries.append(
             {
-                "name": server.name,
-                "description": server.description,
-                "status": server.status,
-                "groups": [group.name for group in server_group_list],
-                "endpoint": f"{base_url}/mcp/server/{server.name}",
-                "auth_required": auth_required,
-                "auth_reason": _auth_reason(
-                    auth_required,
-                    server_group_list,
-                    server,
-                    group_key_counts,
-                    server_key_counts,
-                ),
-                "tools": _tools_for_discovery(mcp_router, [server], []),
+                "name": group.name,
+                "description": group.description,
+                "endpoint": f"{base_url}/mcp/{group.name}",
+                "auth_required": group.api_key_required,
+                "auth_reason": _group_auth_reason(group),
+                # Their names start with the server, which may itself be left out
+                "hidden_tools": [tool for tool in hidden_tools if tool.startswith(prefixes)],
+                "tools": _tools_for_discovery(mcp_router, group_servers, hidden_tools),
             }
         )
-
-    group_entries = [
-        {
-            "name": group.name,
-            "description": group.description,
-            "endpoint": f"{base_url}/mcp/{group.name}",
-            "auth_required": group.require_api_key or group_key_counts.get(group.id, 0) > 0,
-            "auth_reason": (
-                "group requires an API key"
-                if group.require_api_key
-                else "group has API keys assigned"
-                if group_key_counts.get(group.id, 0) > 0
-                else "public"
-            ),
-            "hidden_tools": _parse_json_list(group.hidden_tools),
-            "tools": _tools_for_discovery(
-                mcp_router,
-                [
-                    server
-                    for server in servers
-                    if any(g.id == group.id for g in server.groups)
-                ],
-                _parse_json_list(group.hidden_tools),
-            ),
-        }
-        for group in groups
-    ]
 
     public_servers = [entry["name"] for entry in server_entries if not entry["auth_required"]]
     return {
@@ -599,8 +585,9 @@ async def _build_discovery_document(request: Request, db: AsyncSession) -> dict[
                 "Authorization: <api_key>",
             ],
             "policy": (
-                "Endpoints are public unless their group requires an API key, "
-                "or API keys are assigned to the group or server."
+                "Endpoints are public unless the server or one of its groups requires an API key, "
+                "or has API keys assigned. Those are only listed here when the request carries "
+                "a key that opens them."
             ),
         },
         "endpoints": {
@@ -654,43 +641,20 @@ def _try_get_registered_mcp_router() -> McpRouter | None:
     return pm._mcp_router
 
 
-async def _key_counts_by_scope(db: AsyncSession, column: Any) -> dict[int, int]:
-    result = await db.execute(
-        select(column, func.count()).where(column.is_not(None)).group_by(column)
-    )
-    return {int(scope_id): int(count) for scope_id, count in result.all()}
+def _group_auth_reason(group: Group) -> str:
+    if group.require_api_key:
+        return "group requires an API key"
+    return "group has API keys assigned" if group.api_key_required else "public"
 
 
-def _server_auth_required_from_counts(
-    server: McpServer,
-    groups: list[Group],
-    group_key_counts: dict[int, int],
-    server_key_counts: dict[int, int],
-) -> bool:
-    if server_key_counts.get(server.id, 0) > 0:
-        return True
-    for group in groups:
-        if group.require_api_key or group_key_counts.get(group.id, 0) > 0:
-            return True
-    return False
-
-
-def _auth_reason(
-    auth_required: bool,
-    groups: list[Group],
-    server: McpServer,
-    group_key_counts: dict[int, int],
-    server_key_counts: dict[int, int],
-) -> str:
-    if not auth_required:
-        return "public"
-    if server_key_counts.get(server.id, 0) > 0:
+def _server_auth_reason(server: McpServer) -> str:
+    if server.require_api_key:
+        return "server requires an API key"
+    if server.api_key_count:
         return "server has API keys assigned"
-    if any(group.require_api_key for group in groups):
+    if server.api_key_required:
         return "server belongs to a group that requires an API key"
-    if any(group_key_counts.get(group.id, 0) > 0 for group in groups):
-        return "server belongs to a group with API keys assigned"
-    return "API key required"
+    return "public"
 
 
 def _tools_for_discovery(
@@ -698,8 +662,6 @@ def _tools_for_discovery(
     servers: list[McpServer],
     hidden_tools: list[str] | None = None,
 ) -> list[dict[str, Any]]:
-    from hub.mcp.namespace import namespace_tool_name
-
     server_names = [server.name for server in servers]
     hidden_set = set(hidden_tools or [])
     if mcp_router is not None:

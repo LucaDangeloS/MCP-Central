@@ -10,6 +10,16 @@ import { Plus, Trash2, Copy, Check } from 'lucide-react'
 import { formatDate } from '@/lib/utils'
 import { useIsAdmin } from '@/store/auth'
 
+/** The group or server that no longer needs a key once this one is gone. */
+function openedByRevoking(key: ApiKey, groups: Group[], servers: Server[]): string | null {
+  const target = key.group_id !== null
+    ? groups.find((g) => g.id === key.group_id)
+    : servers.find((s) => s.id === key.server_id)
+  if (!target || target.require_api_key || target.api_key_count !== 1) return null
+  const groupIds = 'group_ids' in target ? target.group_ids : []
+  return groups.some((g) => groupIds.includes(g.id) && g.api_key_required) ? null : target.name
+}
+
 function KeyScope({ apiKey, groups, servers }: { apiKey: ApiKey; groups: Group[]; servers: Server[] }) {
   if (apiKey.group_id === null) {
     const server = servers.find((s) => s.id === apiKey.server_id)
@@ -81,9 +91,11 @@ export default function ApiKeys() {
     setTimeout(() => setCopied(false), 2000)
   }
 
-  const handleRevoke = async (id: number) => {
-    if (!confirm('Revoke this API key? It will stop working immediately.')) return
-    await keysApi.revoke(id)
+  const handleRevoke = async (key: ApiKey) => {
+    const opened = openedByRevoking(key, groups, servers)
+    const warning = opened ? ` It is the last key for '${opened}', which anyone can then use without a key.` : ''
+    if (!confirm(`Revoke this API key? It will stop working immediately.${warning}`)) return
+    await keysApi.revoke(key.id)
     await load()
   }
 
@@ -219,7 +231,7 @@ export default function ApiKeys() {
                   </div>
                 </div>
                 <button
-                  onClick={() => handleRevoke(k.id)}
+                  onClick={() => handleRevoke(k)}
                   aria-label={`Revoke API key ${k.label}`}
                   className="p-1.5 text-zinc-400 hover:text-red-600 dark:text-zinc-500 dark:hover:text-red-400 transition-colors shrink-0"
                 >

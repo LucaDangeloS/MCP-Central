@@ -5,7 +5,7 @@ import Groups from '@/pages/Groups'
 
 const meta = { timestamp: '' }
 const group: Group = {
-  id: 1, name: 'home', description: '', require_api_key: false, hidden_tools: [], rate_limit_rpm: 0,
+  id: 1, name: 'home', description: '', require_api_key: false, api_key_required: false, api_key_count: 0, hidden_tools: [], rate_limit_rpm: 0,
   color: 'blue', can_edit: true, created_at: '', updated_at: '',
 }
 

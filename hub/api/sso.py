@@ -15,7 +15,6 @@ from hub.api.responses import ok, paginated
 from hub.auth import oidc
 from hub.auth.access import Access
 from hub.auth.admin import get_admin_access
-from hub.auth.api_keys import delete_personal_key
 from hub.auth.sso import (
     CLIENT_SECRET_PURPOSE,
     access_for_user,
@@ -335,7 +334,7 @@ async def delete_user(user_id: int, admin: AdminDep, db: DbDep) -> None:
             status_code=status.HTTP_409_CONFLICT, detail="You cannot delete yourself"
         )
     for key in (await db.scalars(select(ApiKey).where(ApiKey.owner_id == user.id))).all():
-        await delete_personal_key(db, key)
+        await db.delete(key)
     await db.flush()
     await db.delete(user)
     await db.commit()

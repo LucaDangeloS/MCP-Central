@@ -3,13 +3,14 @@ import { configApi, gitSyncApi, groupsApi, logsApi, serversApi, type GitSyncSett
 import { SettingToggle } from '@/components/SettingToggle'
 import { UpstreamSettings } from '@/components/UpstreamSettings'
 import { toUpstreamUpdate, toUpstreamValues } from '@/lib/upstream'
+import { ApiKeySetting } from '@/components/ApiKeySetting'
 import { GroupChip } from '@/components/GroupChip'
 import { GitDetails, GitSummary } from '@/components/GitStatus'
 import { repositoryUrl } from '@/lib/gitStatus'
 import { Card } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { StatusBadge } from '@/components/ui/badge'
+import { Badge, StatusBadge } from '@/components/ui/badge'
 import {
   Play, Square, RotateCcw, ChevronDown, ChevronUp, AlertTriangle,
   SlidersHorizontal, X, Plus, Trash2, Terminal, Wrench,
@@ -131,7 +132,10 @@ export default function Servers() {
                 <div className="flex items-center gap-3 min-w-0">
                   <StatusBadge status={server.status} />
                   <div className="min-w-0">
-                    <div className="font-medium text-zinc-900 dark:text-zinc-100 text-sm">{server.name}</div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-medium text-zinc-900 dark:text-zinc-100 text-sm">{server.name}</span>
+                      {server.api_key_required && <Badge variant="warning">API key required</Badge>}
+                    </div>
                     {server.description && (
                       <div className="text-xs text-zinc-500 truncate">{server.description}</div>
                     )}
@@ -479,8 +483,8 @@ function ServerSettingsDialog({
         description,
         auto_start: autoStart,
         ...(isProxy ? { rate_limit_rpm: rate } : { restart_on_error: restartOnError }),
-        ...(isAdmin ? { group_ids: groupIds } : {}),
-        ...(isAdmin && isProxy ? { require_api_key: requireApiKey, ...toUpstreamUpdate(upstream) } : {}),
+        ...(isAdmin ? { group_ids: groupIds, require_api_key: requireApiKey } : {}),
+        ...(isAdmin && isProxy ? toUpstreamUpdate(upstream) : {}),
         ...(isAdmin && !isProxy ? { git_sync: gitSync, git_url: gitUrl, env_vars: envVars } : {}),
       })
       await onSaved()
@@ -558,10 +562,6 @@ function ServerSettingsDialog({
                 Tool calls per minute (0 for unlimited)
                 <Input type="number" min={0} max={100000} value={rateLimit} onChange={(event) => setRateLimit(event.target.value)} />
               </label>
-              {isAdmin && <label className="flex items-center gap-2">
-                <input type="checkbox" checked={requireApiKey} onChange={(event) => setRequireApiKey(event.target.checked)} />
-                Require a hub API key
-              </label>}
             </div>
           ) : <label className="flex items-center justify-between gap-4 rounded-lg border border-zinc-200 dark:border-zinc-800 p-3">
             <span>
@@ -578,6 +578,16 @@ function ServerSettingsDialog({
               className="h-4 w-4 rounded border-zinc-300 text-blue-600 focus:ring-blue-500"
             />
           </label>}
+
+          {isAdmin && (
+            <ApiKeySetting
+              kind="server"
+              keyCount={server.api_key_count}
+              checked={requireApiKey}
+              onChange={setRequireApiKey}
+              requiredByGroup={groups.some((group) => groupIds.includes(group.id) && group.api_key_required)}
+            />
+          )}
 
           {isAdmin && !isProxy && (
             <>

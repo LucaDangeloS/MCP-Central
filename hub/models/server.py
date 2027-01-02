@@ -144,6 +144,20 @@ class McpServer(Base, TimestampMixin):
         return [group.id for group in self.groups]
 
     @property
+    def api_key_count(self) -> int:
+        """Keys for this server itself, not for its groups."""
+        return len(self.api_keys)
+
+    @property
+    def api_key_required(self) -> bool:
+        """Whether it needs a key: by its own setting, while it has any key, or by a group."""
+        return (
+            self.require_api_key
+            or self.api_key_count > 0
+            or any(group.api_key_required for group in self.groups)
+        )
+
+    @property
     def upstream_token_set(self) -> bool:
         """Whether a token is saved. The token itself never leaves the hub's API."""
         return bool(self.upstream_token)
@@ -266,7 +280,9 @@ class ServerRead(BaseModel):
     upstream_token_header: str
     upstream_token_set: bool
     rate_limit_rpm: int
-    require_api_key: bool
+    require_api_key: bool  # the setting; see api_key_required for what applies
+    api_key_required: bool
+    api_key_count: int
     install_on_start: bool
     git_sync: bool
     git_url: str | None

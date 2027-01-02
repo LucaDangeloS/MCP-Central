@@ -54,6 +54,15 @@ class Group(Base, TimestampMixin):
         "ApiKey", back_populates="group", lazy="selectin"
     )
 
+    @property
+    def api_key_count(self) -> int:
+        return len(self.api_keys)
+
+    @property
+    def api_key_required(self) -> bool:
+        """Whether the endpoint needs a key: by its own setting, or while it has any key."""
+        return self.require_api_key or self.api_key_count > 0
+
 
 # ------------------------------------------------------------------ #
 # Pydantic schemas                                                     #
@@ -83,7 +92,9 @@ class GroupRead(BaseModel):
     id: int
     name: str
     description: str
-    require_api_key: bool
+    require_api_key: bool  # the setting; see api_key_required for what applies
+    api_key_required: bool
+    api_key_count: int
     hidden_tools: list[str]
     rate_limit_rpm: int
     color: GroupColor

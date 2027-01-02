@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { configApi, groupsApi, serversApi, type Group, type GroupColor, type Server } from '@/lib/api'
+import { ApiKeySetting } from '@/components/ApiKeySetting'
 import { GroupColorPicker } from '@/components/GroupColorPicker'
 import { groupColors } from '@/lib/groupColors'
 import { cn } from '@/lib/utils'
@@ -176,7 +177,7 @@ export default function Groups() {
                   <div className="flex flex-wrap items-center gap-2">
                     <GroupColorPicker group={g} onPick={(color) => changeColor(g, color)} />
                     <span className="font-medium text-zinc-900 dark:text-zinc-100 text-sm">{g.name}</span>
-                    {g.require_api_key && <Badge variant="warning">API key required</Badge>}
+                    {g.api_key_required && <Badge variant="warning">API key required</Badge>}
                   </div>
                   {g.description && (
                     <p className="text-xs text-zinc-500 mt-0.5">{g.description}</p>
@@ -345,23 +346,14 @@ function GroupSettingsDialog({
             <Input value={description} onChange={(event) => setDescription(event.target.value)} />
           </label>
 
-          {isAdmin && <label className="flex items-center justify-between gap-4 rounded-lg border border-zinc-200 dark:border-zinc-800 p-3">
-            <span>
-              <span className="block text-sm font-medium text-zinc-800 dark:text-zinc-200">
-                Require API key
-              </span>
-              <span className="block text-xs text-zinc-500 dark:text-zinc-400">
-                Protect this group's MCP endpoint with API keys.
-              </span>
-            </span>
-            <input
-              type="checkbox"
+          {isAdmin && (
+            <ApiKeySetting
+              kind="group"
+              keyCount={group.api_key_count}
               checked={requireApiKey}
-              onChange={(event) => setRequireApiKey(event.target.checked)}
-              aria-label="Require API key for group"
-              className="h-4 w-4 rounded border-zinc-300 text-blue-600 focus:ring-blue-500"
+              onChange={setRequireApiKey}
             />
-          </label>}
+          )}
 
           <label className="block space-y-1.5">
             <span className="text-sm font-medium text-zinc-800 dark:text-zinc-200">Rate limit RPM</span>

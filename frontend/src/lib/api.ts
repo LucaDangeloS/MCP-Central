@@ -40,7 +40,10 @@ export interface Server {
   upstream_token_header: string
   upstream_token_set: boolean
   rate_limit_rpm: number
+  /** The setting. `api_key_required` also counts existing keys and, for servers, their groups. */
   require_api_key: boolean
+  api_key_required: boolean
+  api_key_count: number
   install_on_start: boolean
   git_sync: boolean
   git_url: string | null
@@ -80,7 +83,10 @@ export interface Group {
   id: number
   name: string
   description: string
+  /** The setting. `api_key_required` also counts existing keys and, for servers, their groups. */
   require_api_key: boolean
+  api_key_required: boolean
+  api_key_count: number
   hidden_tools: string[]
   rate_limit_rpm: number
   color: GroupColor
